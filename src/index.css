@@ -1,0 +1,146 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
+
+/* Design tokens. Light is the default; dark overrides below. */
+:root {
+  --bg: #f4f5f7;
+  --surface: #ffffff;
+  --surface-2: #f0f2f5;
+  --surface-3: #e7eaef;
+  --border: #dfe3e9;
+  --border-strong: #c9cfd8;
+  --text: #14171c;
+  --text-muted: #5d6572;
+  --text-faint: #8a919c;
+  --accent: #2563eb;
+  --accent-soft: #e6eeff;
+  --accent-text: #ffffff;
+  --ok: #1f8a4c;
+  --warn: #b26a00;
+  --warn-soft: #fff4e0;
+  --danger: #c4302b;
+  --danger-soft: #fdeceb;
+
+  /* File-type category colours (descriptive only, not safety signals). */
+  --cat-folder: #c3cbd6;
+  --cat-video: #d9695f;
+  --cat-audio: #e0964a;
+  --cat-image: #cfb043;
+  --cat-document: #5aa16b;
+  --cat-archive: #8b72cc;
+  --cat-executable: #4b8bd6;
+  --cat-code: #3aa8a8;
+  --cat-data: #a08f78;
+  --cat-system: #bf6ca6;
+  --cat-other: #8d97a5;
+
+  --treemap-gap: #f4f5f7;
+  --treemap-label: #10131a;
+  --treemap-header: #e3e7ed;
+
+  color-scheme: light;
+}
+
+[data-theme="dark"] {
+  --bg: #0e1014;
+  --surface: #15181e;
+  --surface-2: #1b1f26;
+  --surface-3: #232831;
+  --border: #272c35;
+  --border-strong: #353b46;
+  --text: #e7e9ed;
+  --text-muted: #9aa1ad;
+  --text-faint: #6c7380;
+  --accent: #4d8bff;
+  --accent-soft: #1a2640;
+  --accent-text: #ffffff;
+  --ok: #3cb371;
+  --warn: #e0a040;
+  --warn-soft: #2d2414;
+  --danger: #ef6b66;
+  --danger-soft: #2e1717;
+
+  --cat-folder: #3a414c;
+  --cat-video: #b85a52;
+  --cat-audio: #bd7f40;
+  --cat-image: #a99039;
+  --cat-document: #4b875a;
+  --cat-archive: #7462ad;
+  --cat-executable: #3f75b5;
+  --cat-code: #318d8d;
+  --cat-data: #857763;
+  --cat-system: #a05b8b;
+  --cat-other: #6b7482;
+
+  --treemap-gap: #0e1014;
+  --treemap-label: #f2f4f7;
+  --treemap-header: #20252d;
+
+  color-scheme: dark;
+}
+
+@theme inline {
+  --color-bg: var(--bg);
+  --color-surface: var(--surface);
+  --color-surface-2: var(--surface-2);
+  --color-surface-3: var(--surface-3);
+  --color-line: var(--border);
+  --color-line-strong: var(--border-strong);
+  --color-fg: var(--text);
+  --color-muted: var(--text-muted);
+  --color-faint: var(--text-faint);
+  --color-accent: var(--accent);
+  --color-accent-soft: var(--accent-soft);
+  --color-ok: var(--ok);
+  --color-warn: var(--warn);
+  --color-warn-soft: var(--warn-soft);
+  --color-danger: var(--danger);
+  --color-danger-soft: var(--danger-soft);
+  --font-sans: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  --font-mono: "Cascadia Mono", Consolas, ui-monospace, monospace;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font-sans);
+  font-size: 13px;
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+  overflow: hidden;
+}
+
+.num {
+  font-variant-numeric: tabular-nums;
+}
+
+.selectable {
+  user-select: text;
+}
+
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: 5px;
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
