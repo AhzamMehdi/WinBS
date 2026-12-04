@@ -113,6 +113,21 @@ cd src-tauri
 WINBS_SCAN_PATH='D:\some\folder' cargo test --release real_directory -- --ignored --nocapture
 ```
 
+## Releasing
+
+Releases are built by GitHub Actions (`.github/workflows/release.yml`) on Windows:
+
+1. Set the same version in `package.json`, `src-tauri/Cargo.toml` and
+   `src-tauri/tauri.conf.json`, and commit.
+2. Tag and push: `git tag v0.1.0 && git push origin v0.1.0`.
+3. The workflow checks the tag matches all three versions, runs the Rust tests, builds the
+   NSIS installer and attaches it to a **draft** release with generated notes. 0.x and
+   `-beta`-style tags are marked as pre-releases.
+4. Review the draft on GitHub and publish it.
+
+To rebuild an existing tag, run the workflow by hand (Actions > Release > Run workflow).
+The installer is not code-signed yet, so SmartScreen warns on first run.
+
 ## Website
 
 `site/` is the product page: plain HTML, CSS and JavaScript with no build step. Preview it
