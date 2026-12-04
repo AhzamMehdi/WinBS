@@ -214,7 +214,7 @@ export function AnalyzerTab() {
 
   // Publish the selection for the Edit/Tools menus.
   useEffect(() => {
-    setSelection(selected ? { name: selected.entry.name, path: selected.path } : null);
+    setSelection(selected ? { name: selected.entry.name, path: selected.path, entryId: selected.entry.id } : null);
   }, [selected]);
 
   const select = useCallback((entry: Entry, path: string, fromTree: boolean) => {

@@ -1,5 +1,6 @@
 // Typed wrappers around the Rust commands. All filesystem, registry and shell access
-// happens in Rust; the UI only asks for data or for read-only shell actions.
+// happens in Rust. The UI asks for data and read-only shell actions; the only changes to
+// files go through planRemoval / removeEntries, which re-check everything in Rust.
 
 import { Channel, invoke } from "@tauri-apps/api/core";
 import type {
@@ -15,6 +16,10 @@ import type {
   Insights,
   JunkReport,
   KindFilter,
+  RemovalLogEntry,
+  RemovalMode,
+  RemovalPlan,
+  RemovalReport,
   RuleInfo,
   ScanEvent,
   ScanProgress,
@@ -90,4 +95,10 @@ export const api = {
   insights: (scanId: number) => invoke<Insights>("get_insights", { scanId }),
   safetyRules: () => invoke<RuleInfo[]>("list_safety_rules"),
   locatePath: (path: string) => invoke<{ scanId: number; entryId: number } | null>("locate_path", { path }),
+
+  // Safe removal
+  planRemoval: (entryIds: number[]) => invoke<RemovalPlan>("plan_removal", { entryIds }),
+  removeEntries: (entryIds: number[], mode: RemovalMode, acknowledgeReview: boolean) =>
+    invoke<RemovalReport>("remove_entries", { entryIds, mode, acknowledgeReview }),
+  removalLog: (limit = 500) => invoke<RemovalLogEntry[]>("get_removal_log", { limit }),
 };

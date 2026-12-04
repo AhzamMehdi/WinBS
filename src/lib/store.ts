@@ -4,7 +4,7 @@
 import { useSyncExternalStore } from "react";
 import { api, errorMessage } from "./api";
 import { setDecimalUnits } from "./format";
-import type { DriveInfo, InstalledApp, JunkReport, ScanEvent, ScanProgress, ScanSummary, StartupItem, SystemInfo } from "./types";
+import type { DriveInfo, InstalledApp, JunkReport, RemovalMode, ScanEvent, ScanProgress, ScanSummary, StartupItem, SystemInfo } from "./types";
 import type { MenuItem } from "../win/Menu";
 
 export type TabId = "drives" | "analyzer" | "junk" | "apps" | "startup" | "large" | "duplicates" | "empty" | "insights";
@@ -68,7 +68,14 @@ function loadSettings(): Settings {
   return { ...DEFAULTS };
 }
 
-export type DialogId = "options" | "about" | "shortcuts" | "clearHistory" | null;
+export type DialogId = "options" | "about" | "shortcuts" | "clearHistory" | "remove" | "removalLog" | null;
+
+/** The current tab's selected item. `entryId` is set for items from a saved scan. */
+export interface Selection {
+  name: string;
+  path: string;
+  entryId?: number;
+}
 
 export interface Loadable<T> {
   data: T | null;
@@ -101,7 +108,9 @@ export interface AppState {
   notice: { kind: "error" | "info"; text: string } | null;
   contextMenu: { x: number; y: number; items: MenuItem[] } | null;
   /** The item selected in the current tab, for Edit and Tools menu commands. */
-  selection: { name: string; path: string } | null;
+  selection: Selection | null;
+  /** Entries the Delete dialog is asking about. */
+  removal: { entryIds: number[]; mode: RemovalMode } | null;
 }
 
 const media = window.matchMedia("(prefers-color-scheme: dark)");
@@ -130,6 +139,7 @@ let state: AppState = {
   notice: null,
   contextMenu: null,
   selection: null,
+  removal: null,
 };
 
 const listeners = new Set<() => void>();
@@ -154,10 +164,28 @@ export function useApp<T>(selector: (s: AppState) => T): T {
 }
 
 /** Publish the current tab's selection; no-op when nothing changed (avoids render loops). */
-export function setSelection(sel: { name: string; path: string } | null) {
+export function setSelection(sel: Selection | null) {
   const cur = state.selection;
-  if (cur === sel || (cur && sel && cur.name === sel.name && cur.path === sel.path)) return;
+  if (cur === sel || (cur && sel && cur.name === sel.name && cur.path === sel.path && cur.entryId === sel.entryId)) return;
   setState({ selection: sel });
+}
+
+// ---------------------------------------------------------------- safe removal
+
+/** Open the Delete dialog for entries of a saved scan. Nothing is removed until it is confirmed. */
+export function requestRemoval(entryIds: number[], mode: RemovalMode = "recycle") {
+  if (entryIds.length === 0) return;
+  if (state.runningScanId != null) {
+    notify("info", "Wait for the scan to finish, then delete.");
+    return;
+  }
+  setState({ removal: { entryIds, mode }, dialog: "remove", contextMenu: null });
+}
+
+/** After a removal: reload scan totals and every view built on the scan. */
+export async function afterRemoval() {
+  await refreshScans();
+  setState({ dataVersion: state.dataVersion + 1, selection: null });
 }
 
 export function notify(kind: "error" | "info", text: string) {

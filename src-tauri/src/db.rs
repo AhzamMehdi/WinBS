@@ -73,6 +73,19 @@ CREATE TABLE IF NOT EXISTS entries (
 
 -- Children of a folder, largest first: the hot path for the treemap.
 CREATE INDEX IF NOT EXISTS idx_entries_parent_size ON entries(parent_id, size DESC);
+
+-- Every removal attempt and its outcome (see removal.rs). Kept when scan history is cleared.
+CREATE TABLE IF NOT EXISTS removal_log (
+    id       INTEGER PRIMARY KEY AUTOINCREMENT,
+    at_ms    INTEGER NOT NULL,
+    scan_id  INTEGER,
+    path     TEXT    NOT NULL,
+    kind     INTEGER NOT NULL,
+    bytes    INTEGER NOT NULL DEFAULT 0,
+    mode     TEXT    NOT NULL,
+    outcome  TEXT    NOT NULL,
+    message  TEXT
+);
 "#;
 
 pub fn open(path: &Path) -> AppResult<Connection> {

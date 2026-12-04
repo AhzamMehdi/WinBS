@@ -1,6 +1,6 @@
 //! Tauri command layer. Commands are thin: validate input, delegate to `db` / `scan` /
 //! `platform`, and move blocking work off the async runtime. No command executes shell
-//! commands or modifies the filesystem.
+//! commands. The only commands that change the user's files are in `cmd_removal`.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -31,6 +31,8 @@ pub struct AppState {
     pub junk_busy: AtomicBool,
     pub verify_busy: AtomicBool,
     pub verify_cancel: Arc<AtomicBool>,
+    /// Set while `cmd_removal::remove_entries` runs; scans wait for it.
+    pub removal_busy: Arc<AtomicBool>,
 }
 
 impl AppState {
@@ -44,6 +46,7 @@ impl AppState {
             junk_busy: AtomicBool::new(false),
             verify_busy: AtomicBool::new(false),
             verify_cancel: Arc::new(AtomicBool::new(false)),
+            removal_busy: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -97,6 +100,9 @@ pub async fn start_scan(
     threads: Option<u32>,
     on_event: Channel<ScanEvent>,
 ) -> AppResult<i64> {
+    if state.removal_busy.load(Ordering::SeqCst) {
+        return Err(AppError::InvalidInput("Wait for the removal to finish, then scan.".into()));
+    }
     let root = blocking(move || scan::normalize_root(&path)).await?;
 
     let cancel = Arc::new(AtomicBool::new(false));

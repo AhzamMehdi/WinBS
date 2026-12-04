@@ -8,10 +8,11 @@
 Filesystem intelligence and storage analysis for Windows 10/11.
 Built with Rust + Tauri 2 + React + TypeScript + d3-hierarchy.
 
-**This version is read-only.** WinBS reads file information, the registry and the shell, but
-never deletes, moves or changes files, settings or startup entries. Commands that would
-change something (Clean, Uninstall, Enable/Disable) are shown but disabled until a safe
-removal pipeline exists.
+**WinBS changes nothing unless you ask.** It reads file information, the registry and the
+shell. The one thing it can change is deleting files and folders you pick from a scan,
+through the safe removal pipeline below. Clean (Junk Cleaner), Uninstall and
+Enable/Disable (Startup) are shown but not available yet; settings and startup entries are
+never changed.
 
 ## Interface
 
@@ -48,6 +49,26 @@ Every file, folder, app and startup entry gets a rule-based rating: **Generally 
 only (e.g. `%TEMP%`, browser cache folders, `C:\Windows`, `pagefile.sys`); names alone are
 never trusted, and anything unrecognised is "Review first". Red, yellow and green are
 reserved for these ratings and are not used for anything else.
+
+## Safe removal
+
+Delete (Del) or Delete permanently (Shift+Del) on any item from a scan opens a dialog that
+shows, item by item, what will happen and why. `src-tauri/src/removal.rs` is the only code
+that changes files, and it re-plans every request from the scan database:
+
+- **Protected** items are never removed. **Review first** items are removed only after you
+  tick a confirmation. Links and junctions, the scanned folder itself, and anything the
+  scan could not fully read are left alone.
+- Each item is checked again just before removal. A file must have the same size and
+  modified time as in the scan. A folder is walked again (links inside are never followed)
+  and must hold the same bytes, files and folders, with nothing created or modified since
+  the scan finished. Anything that changed is skipped: rescan and try again.
+- The Recycle Bin is the default. If Windows can't recycle an item (too large, or no
+  Recycle Bin on that drive), Windows asks before deleting it permanently.
+- The scan is updated in place: removed rows go, and every parent folder's size, counts
+  and per-type bytes shrink, so the treemap and lists update without a rescan.
+- Every attempt and its outcome is kept in File > Removal history, which clearing scan
+  history does not erase.
 
 ## Treemap colours
 
@@ -119,6 +140,7 @@ src-tauri/src/
   apps.rs        installed apps from the Uninstall registry keys
   startup.rs     startup entries, .lnk parsing, version resources
   safety.rs      rule-based safety guidance
+  removal.rs     safe removal: re-checks, Recycle Bin or permanent, in-place scan update, log
   shell.rs       shell icons/type names (COM worker thread), Explorer, Properties, elevation
   winreg.rs      minimal read-only registry wrapper
   cmd_*.rs, commands.rs   typed Tauri commands (no shell access for the UI)
@@ -135,6 +157,6 @@ src/
 - Without administrator rights, protected folders are counted as unreadable;
   File > Restart as administrator relaunches WinBS elevated.
 - Microsoft Store apps, scheduled tasks and services are not listed yet.
-- Scans made before schema v2 show folder tiles in grey until the drive is rescanned.
+- Scans made before schema v3 show folder tiles as grey "other" until the drive is rescanned.
 - Directory enumeration is used rather than raw MFT reading, so very large NTFS volumes
   scan slower than MFT-based tools.

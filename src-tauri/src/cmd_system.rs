@@ -102,6 +102,9 @@ pub async fn clear_scan_history(state: State<'_, AppState>) -> AppResult<u64> {
     if state.scan_running() {
         return Err(AppError::ScanInProgress);
     }
+    if state.removal_busy.load(std::sync::atomic::Ordering::SeqCst) {
+        return Err(AppError::InvalidInput("Wait for the removal to finish.".into()));
+    }
     let db_path = state.db_path.clone();
     blocking(move || {
         let conn = db::open(&db_path)?;

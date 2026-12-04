@@ -2,8 +2,8 @@
 //!
 //! This is guidance, not a guarantee. Rules match known Windows locations only; names
 //! containing words like "temp" or "cache" are never trusted on their own. Anything not
-//! matched defaults to "review". WinBS has no delete function, so nothing here
-//! authorises removal.
+//! matched defaults to "review". `removal` refuses Protected items outright and removes
+//! Review items only after the user confirms; Safe never means "removed automatically".
 
 use std::sync::OnceLock;
 

@@ -319,7 +319,7 @@ function ReviewDialog({ categories, onClose }: { categories: JunkCategory[]; onC
         </div>
       )}
       <div className="mt-[11px]">
-        <PropRow label="Removal">Not available in this version. WinBS is read-only until its file intelligence engine is complete; files in use and protected locations will always be skipped.</PropRow>
+        <PropRow label="Removal">Cleaning junk is not available yet. When it is, files in use and protected locations will always be skipped. To delete a specific file or folder now, use Delete in Disk Analyzer.</PropRow>
       </div>
     </Dialog>
   );

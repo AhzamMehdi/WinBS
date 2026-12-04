@@ -97,7 +97,7 @@ function useSelection(hits: Hit[] | undefined) {
   const [selected, setSelected] = useState<number | null>(null);
   const sel = hits?.find((h) => h.entry.id === selected) ?? null;
   useEffect(() => {
-    setSelection(sel ? { name: sel.entry.name, path: sel.path } : null);
+    setSelection(sel ? { name: sel.entry.name, path: sel.path, entryId: sel.entry.id } : null);
   }, [sel]);
   return [selected, setSelected, sel] as const;
 }
@@ -294,7 +294,7 @@ export function DuplicatesTab() {
   const busy = Object.values(states).some((s) => s.verifying);
 
   useEffect(() => {
-    setSelection(sel?.type === "file" ? { name: sel.hit.entry.name, path: sel.hit.path } : null);
+    setSelection(sel?.type === "file" ? { name: sel.hit.entry.name, path: sel.hit.path, entryId: sel.hit.entry.id } : null);
   }, [sel]);
 
   const toggle = (i: number) => {

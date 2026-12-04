@@ -7,7 +7,7 @@ import { api, errorMessage } from "../lib/api";
 import { CATEGORY_LABELS } from "../lib/categories";
 import { formatBytes, formatCount, formatDate, formatAgo } from "../lib/format";
 import { iconForEntry, useTypeName } from "../lib/icons";
-import { copyText, notify, openInAnalyzer, setState, useApp } from "../lib/store";
+import { copyText, notify, openInAnalyzer, requestRemoval, setState, useApp } from "../lib/store";
 import type { Entry, EntryDetails } from "../lib/types";
 import { G, Glyph, SafetyNote, ShellIcon } from "../win/Glyph";
 import { PropRow } from "../win/Controls";
@@ -79,9 +79,25 @@ export function entryMenu(entry: Entry, path: string, opts: { scanId?: number | 
     { label: "Copy &path", shortcut: "Ctrl+Shift+C", onClick: () => void copyText(path) },
     { label: "Copy &name", onClick: () => void copyText(entry.name) },
     { separator: true },
+    ...deleteItems(entry),
+    { separator: true },
     { label: "P&roperties", shortcut: "Alt+Enter", onClick: () => properties(path) },
   );
   return items;
+}
+
+/** Delete and Delete permanently for a scan entry; both open the Delete dialog to confirm. */
+export function deleteItems(entry: Entry): MenuItem[] {
+  const why =
+    entry.parentId == null
+      ? "This is the scanned folder itself. Remove items inside it instead."
+      : entry.kind === "link"
+        ? "Links and junctions take no space, so WinBS does not remove them."
+        : undefined;
+  return [
+    { label: "&Delete…", shortcut: "Del", disabled: !!why, title: why, onClick: () => requestRemoval([entry.id], "recycle") },
+    { label: "Delete permanen&tly…", shortcut: "Shift+Del", disabled: !!why, title: why, onClick: () => requestRemoval([entry.id], "permanent") },
+  ];
 }
 
 function TypeLabel({ entry }: { entry: Entry }) {
