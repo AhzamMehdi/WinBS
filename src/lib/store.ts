@@ -2,6 +2,7 @@
 // slice changes, so scan progress (5 Hz) never re-renders the list views or treemap.
 
 import { useSyncExternalStore } from "react";
+import { listen } from "@tauri-apps/api/event";
 import { api, errorMessage } from "./api";
 import { setDecimalUnits } from "./format";
 import type { DriveInfo, InstalledApp, JunkReport, RemovalMode, ScanEvent, ScanProgress, ScanSummary, StartupItem, SystemInfo } from "./types";
@@ -300,6 +301,11 @@ export async function initApp() {
     notify("error", errorMessage(e));
   }
   await Promise.all([refreshDrives(), refreshScans()]);
+  listenForExplorerScans();
+  api
+    .takeLaunchScan()
+    .then((path) => path && scanFromExplorer(path))
+    .catch(() => undefined);
   // Read-only background inventory for the Drives tab.
   void loadApps();
   api
@@ -309,6 +315,27 @@ export async function initApp() {
 }
 
 // ---------------------------------------------------------------- scanning
+
+/** "Scan with WinBS" from File Explorer's right-click menu (src-tauri/src/launch.rs). */
+function scanFromExplorer(path: string) {
+  setTab("analyzer");
+  if (state.runningScanId != null) {
+    notify("info", `A scan is already running. Stop it or wait for it to finish, then scan ${path}.`);
+    return;
+  }
+  void startScan(path);
+}
+
+let explorerListening = false;
+
+/** Later "Scan with WinBS" clicks while WinBS is open arrive as an event. */
+function listenForExplorerScans() {
+  if (explorerListening) return;
+  explorerListening = true;
+  listen<string>("scan-request", (e) => scanFromExplorer(e.payload)).catch(() => {
+    explorerListening = false;
+  });
+}
 
 let pollTimer: number | undefined;
 

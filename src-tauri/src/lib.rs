@@ -8,6 +8,7 @@ mod db;
 mod dupes;
 mod error;
 mod junk;
+mod launch;
 mod model;
 mod platform;
 mod removal;
@@ -21,7 +22,7 @@ mod winreg;
 
 use std::sync::Mutex;
 
-use tauri::Manager;
+use tauri::{Emitter, Manager};
 use tracing_subscriber::EnvFilter;
 
 fn init_logging(log_dir: Option<std::path::PathBuf>) {
@@ -43,9 +44,21 @@ fn init_logging(log_dir: Option<std::path::PathBuf>) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let args = launch::args();
+    launch::wait_for_previous(args.get(1..).unwrap_or_default());
+    let launch_scan = launch::scan_request(args.get(1..).unwrap_or_default());
     tauri::Builder::default()
+        // First: a second launch hands its arguments to the open window and exits here,
+        // before anything else starts.
+        .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+            cmd_system::bring_to_front(app);
+            if let Some(path) = launch::scan_request(argv.get(1..).unwrap_or_default()) {
+                tracing::info!(%path, "scan requested from File Explorer");
+                let _ = app.emit(launch::SCAN_EVENT, path);
+            }
+        }))
         .plugin(tauri_plugin_dialog::init())
-        .setup(|app| {
+        .setup(move |app| {
             let log_dir = app.path().app_log_dir().ok();
             init_logging(log_dir.clone());
             let data_dir = app.path().app_data_dir()?;
@@ -54,6 +67,10 @@ pub fn run() {
             let elevated = platform::is_elevated();
             tracing::info!(db = %db_path.display(), elevated, version = env!("CARGO_PKG_VERSION"), "WinBS started");
             app.manage(commands::AppState::new(db_path, log_dir, elevated));
+            if let Some(path) = &launch_scan {
+                tracing::info!(%path, "started to scan a folder from File Explorer");
+            }
+            app.manage(launch::LaunchScan(Mutex::new(launch_scan)));
             cmd_system::show_window_fallback(app.handle());
             Ok(())
         })
@@ -82,6 +99,7 @@ pub fn run() {
             cmd_system::clear_scan_history,
             cmd_system::get_system_details,
             cmd_system::get_accent_palette,
+            cmd_system::take_launch_scan,
             cmd_tools::list_installed_apps,
             cmd_tools::list_startup_items,
             cmd_tools::get_junk_report,

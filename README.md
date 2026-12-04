@@ -27,6 +27,10 @@ A traditional Windows desktop layout, following Microsoft's Win32 guidelines (Se
 - Tools > Options is a property sheet (General, Appearance, Safety and privacy) with
   OK/Cancel/Apply; Help has keyboard shortcuts and About.
 - Light, dark or system theme; optional Windows accent colour; binary or decimal units.
+- **Scan with WinBS** in File Explorer's right-click menu for folders, the empty space in
+  a folder, and drives (on Windows 11, under "Show more options"). The installer adds it
+  and the uninstaller removes it (`src-tauri/windows/hooks.nsh`). It starts WinBS with
+  `--scan <folder>`; if WinBS is already open, that window scans the folder instead.
 
 ### Tabs
 
@@ -156,6 +160,7 @@ src-tauri/src/
   startup.rs     startup entries, .lnk parsing, version resources
   safety.rs      rule-based safety guidance
   removal.rs     safe removal: re-checks, Recycle Bin or permanent, in-place scan update, log
+  launch.rs      command line: --scan from File Explorer, --after for the admin restart
   shell.rs       shell icons/type names (COM worker thread), Explorer, Properties, elevation
   winreg.rs      minimal read-only registry wrapper
   cmd_*.rs, commands.rs   typed Tauri commands (no shell access for the UI)
@@ -172,6 +177,9 @@ src/
 - Without administrator rights, protected folders are counted as unreadable;
   File > Restart as administrator relaunches WinBS elevated.
 - Microsoft Store apps, scheduled tasks and services are not listed yet.
+- "Scan with WinBS" is in the classic menu, so Windows 11 shows it under "Show more
+  options". While WinBS runs as administrator, the menu opens a second, normal WinBS
+  window: Windows does not let a normal launch hand over to an elevated one.
 - Scans made before schema v3 show folder tiles as grey "other" until the drive is rescanned.
 - Directory enumeration is used rather than raw MFT reading, so very large NTFS volumes
   scan slower than MFT-based tools.

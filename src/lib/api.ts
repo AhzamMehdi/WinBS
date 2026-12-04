@@ -74,6 +74,8 @@ export const api = {
   clearScanHistory: () => invoke<number>("clear_scan_history"),
   systemDetails: () => invoke<SystemDetails>("get_system_details"),
   accentPalette: () => invoke<string[] | null>("get_accent_palette"),
+  /** The folder WinBS was started with from File Explorer's "Scan with WinBS", once. */
+  takeLaunchScan: () => invoke<string | null>("take_launch_scan"),
 
   // Tools
   installedApps: () => invoke<InstalledApp[]>("list_installed_apps"),
