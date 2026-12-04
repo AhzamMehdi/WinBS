@@ -92,6 +92,21 @@ cd src-tauri
 WINBS_SCAN_PATH='D:\some\folder' cargo test --release real_directory -- --ignored --nocapture
 ```
 
+## Website
+
+`site/` is the product page: plain HTML, CSS and JavaScript with no build step. Preview it
+with `python -m http.server -d site` and open http://localhost:8000.
+
+- The example window in the hero copies the Disk Analyzer: `site/main.js` lays out and draws
+  the treemap the way `src/win/Treemap.tsx` does (same tiles, colours, labels, tooltip and
+  legend highlight), from an invented scan of a user folder. Keep the two in step.
+- The Download buttons point at the newest published installer, found through the GitHub
+  API; until there is one, or if the API can't be reached, they open the Releases page.
+- `site/assets/` holds copies of the icon and social preview, written by `scripts/icons.py`.
+- Pushes to the default branch that change `site/` publish it to GitHub Pages at
+  https://ahzammehdi.github.io/WinBS/ (`.github/workflows/pages.yml`). One-time setup: the
+  repository must be public, and Settings > Pages > Source must be "GitHub Actions".
+
 ## Architecture
 
 ```

@@ -10,6 +10,7 @@ fontTools, and the Segoe UI Variable font. Writes:
     public/            icon-<px>.png for the About dialog and the Disk Analyzer empty state
     docs/brand/        winbs-lockup.svg and winbs-lockup-dark.svg (icon and name),
                        social-preview.png for the GitHub repository
+    site/assets/       winbs.svg, icon-64.png, icon-256.png and social-preview.png for the website
 
 The mark is a drive whose lid is a treemap, coloured with the treemap's file-type colours
 (documents blue, pictures orange, video purple, code green, audio pink; see src/index.css).
@@ -374,6 +375,13 @@ def main():
     nsis_header().convert("RGB").save(icons / "nsis-header.bmp")      # NSIS takes 24-bit BMP only
     nsis_sidebar().convert("RGB").save(icons / "nsis-sidebar.bmp")
     social_preview().convert("RGB").save(brand / "social-preview.png", optimize=True)
+
+    site = ROOT / "site" / "assets"
+    site.mkdir(parents=True, exist_ok=True)
+    (site / "winbs.svg").write_text(icon(256), encoding="utf-8")
+    im[64].save(site / "icon-64.png", optimize=True)
+    im[256].save(site / "icon-256.png", optimize=True)
+    (site / "social-preview.png").write_bytes((brand / "social-preview.png").read_bytes())
     print("Icons written.")
 
 
