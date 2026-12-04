@@ -80,8 +80,10 @@ cd src-tauri && cargo test
 > `memory allocation ... failed` or `invalid metadata files` mean the build ran out of memory.
 
 The app icon and logo are drawn by `scripts/icons.py` (needs Python with Pillow and fontTools,
-and Chrome or Edge). `python scripts/icons.py` rewrites `src-tauri/icons/`, the About dialog
-icons in `public/` and the logo lockups in `docs/brand/`.
+and Chrome or Edge). `python scripts/icons.py` rewrites `src-tauri/icons/` (including the
+installer's header and sidebar bitmaps), the logo PNGs in `public/` and the files in
+`docs/brand/`. GitHub has no API for the repository's social preview: upload
+`docs/brand/social-preview.png` under Settings > General > Social preview.
 
 Opt-in real-world scan check (read-only):
 

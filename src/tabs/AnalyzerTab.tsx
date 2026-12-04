@@ -442,7 +442,7 @@ export function AnalyzerTab() {
     return (
       <>
         {toolbar}
-        <EmptyState glyph={G.treemap} title="Nothing scanned yet">
+        <EmptyState logo title="Nothing scanned yet">
           Choose <b>Scan</b> on the toolbar to analyze a drive or folder. Scanning only reads file information; nothing is changed.
         </EmptyState>
       </>

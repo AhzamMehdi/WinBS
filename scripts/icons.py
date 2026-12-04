@@ -5,16 +5,18 @@
 Needs Windows with Chrome or Edge (to rasterise the SVGs), Python 3 with Pillow and
 fontTools, and the Segoe UI Variable font. Writes:
 
-    src-tauri/icons/   winbs.svg (master), icon.ico, icon.icns and the PNGs tauri.conf.json lists
-    public/            icon-48/60/72/96.png for the About dialog
-    docs/brand/        winbs-lockup.svg and winbs-lockup-dark.svg (icon and name)
+    src-tauri/icons/   winbs.svg (master), icon.ico, icon.icns and the PNGs tauri.conf.json lists,
+                       nsis-header.bmp and nsis-sidebar.bmp for the installer
+    public/            icon-<px>.png for the About dialog and the Disk Analyzer empty state
+    docs/brand/        winbs-lockup.svg and winbs-lockup-dark.svg (icon and name),
+                       social-preview.png for the GitHub repository
 
 The mark is a drive whose lid is a treemap, coloured with the treemap's file-type colours
 (documents blue, pictures orange, video purple, code green, audio pink; see src/index.css).
 Every size is drawn on its own pixel grid so edges stay sharp; 16, 20, 24 and 32 px are
 placed by hand.
 """
-import colorsys, io, pathlib, struct, subprocess, tempfile
+import colorsys, io, pathlib, re, struct, subprocess, tempfile
 
 from PIL import Image
 
@@ -191,8 +193,30 @@ def browser():
     raise SystemExit("Chrome or Edge is needed to rasterise the icons.")
 
 
+def shoot(body, width, height, files=None):
+    """Screenshot an HTML body at 1 device pixel per CSS pixel on a transparent page.
+    files: extra files (name -> text) next to the page; icon-<n>.svg can be used for any n."""
+    files = dict(files or {})
+    for n in {int(m) for m in re.findall(r"icon-(\d+)\.svg", body)}:
+        files.setdefault(f"icon-{n}.svg", icon(n))
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+        tmp = pathlib.Path(tmp)
+        for name, text in files.items():
+            (tmp / name).write_text(text, encoding="utf-8")
+        (tmp / "page.html").write_text(
+            f'<!doctype html><html><head><meta charset="utf-8"></head><body style="margin:0">{body}</body></html>',
+            encoding="utf-8")
+        shot = tmp / "shot.png"
+        subprocess.run([browser(), "--headless=new", "--disable-gpu", "--hide-scrollbars", "--disable-lcd-text",
+                        "--force-device-scale-factor=1", "--default-background-color=00000000",
+                        f"--user-data-dir={tmp / 'profile'}", f"--window-size={width},{height}",
+                        f"--screenshot={shot}", (tmp / "page.html").as_uri()],
+                       check=True, capture_output=True, timeout=120)
+        return Image.open(shot).convert("RGBA")
+
+
 def render(sizes):
-    """Rasterise icon(n) for each size at 1 device pixel per CSS pixel; returns {n: Image}."""
+    """Rasterise icon(n) for each size; returns {n: Image}."""
     sizes = sorted(set(sizes), reverse=True)
     width, gap = 2200, 8
     pos, x, y, row_h = {}, 0, 0, 0
@@ -201,23 +225,9 @@ def render(sizes):
             x, y, row_h = 0, y + row_h + gap, 0
         pos[n] = (x, y)
         x, row_h = x + n + gap, max(row_h, n)
-    height = y + row_h
-    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
-        tmp = pathlib.Path(tmp)
-        imgs = []
-        for n in sizes:
-            (tmp / f"{n}.svg").write_text(icon(n), encoding="utf-8")
-            imgs.append(f'<img src="{n}.svg" style="position:absolute;left:{pos[n][0]}px;top:{pos[n][1]}px;'
-                        f'width:{n}px;height:{n}px">')
-        (tmp / "page.html").write_text(f'<!doctype html><body style="margin:0">{"".join(imgs)}</body>')
-        shot = tmp / "shot.png"
-        subprocess.run([browser(), "--headless=new", "--disable-gpu", "--hide-scrollbars",
-                        "--force-device-scale-factor=1", "--default-background-color=00000000",
-                        f"--user-data-dir={tmp / 'profile'}", f"--window-size={width},{height}",
-                        f"--screenshot={shot}", (tmp / "page.html").as_uri()],
-                       check=True, capture_output=True, timeout=120)
-        sheet = Image.open(shot).convert("RGBA")
-        out = {n: sheet.crop((x, y, x + n, y + n)) for n, (x, y) in pos.items()}
+    sheet = shoot("".join(f'<img src="icon-{n}.svg" style="position:absolute;left:{pos[n][0]}px;'
+                          f'top:{pos[n][1]}px;width:{n}px;height:{n}px">' for n in sizes), width, y + row_h)
+    out = {n: sheet.crop((x, y, x + n, y + n)) for n, (x, y) in pos.items()}
     if out[sizes[0]].getpixel((0, 0))[3] != 0:
         raise SystemExit("The browser did not render a transparent background.")
     return out
@@ -241,6 +251,99 @@ def write_ico(path, images):
     path.write_bytes(head + entries + data)
 
 
+# --------------------------------------------------------------------------- artwork
+# Treemap colours (light theme) from src/index.css.
+CAT = dict(video="#aa50d9", audio="#fa3fad", image="#fc7d07", document="#1a78ff", archive="#d9c101",
+           executable="#e6182c", code="#11b500", data="#109db4", system="#843d08", other="#bebebe")
+# An illustrative drive: top-level folders, each holding files of several types.
+DISK = [
+    [("video", 15), ("image", 8), ("document", 5), ("audio", 4), ("archive", 3), ("code", 3), ("other", 2)],
+    [("data", 9), ("executable", 5), ("video", 4), ("audio", 2)],
+    [("system", 9), ("executable", 4), ("data", 3)],
+    [("executable", 6), ("data", 4), ("code", 2), ("image", 2)],
+    [("data", 3), ("archive", 2), ("other", 1)],
+    [("document", 2), ("other", 2)],
+]
+SANS = "'Segoe UI Variable Text','Segoe UI',sans-serif"
+DISPLAY = "'Segoe UI Variable Display','Segoe UI',sans-serif"
+
+
+def squarify(values, x, y, w, h):
+    """Squarified treemap rectangles for values sorted largest first."""
+    scale = w * h / sum(values)
+    areas, rects = [v * scale for v in values], []
+
+    def worst(row, side):
+        s = sum(row)
+        return max(max(side * side * a / (s * s), s * s / (side * side * a)) for a in row)
+
+    while areas:
+        side = min(w, h)
+        row = [areas.pop(0)]
+        while areas and worst(row + [areas[0]], side) <= worst(row, side):
+            row.append(areas.pop(0))
+        s = sum(row)
+        if w >= h:
+            cw, cy = s / h, y
+            for a in row:
+                rects.append((x, cy, cw, a / cw)); cy += a / cw
+            x, w = x + cw, w - cw
+        else:
+            rh, cx = s / w, x
+            for a in row:
+                rects.append((cx, y, a / rh, rh)); cx += a / rh
+            y, h = y + rh, h - rh
+    return rects
+
+
+def treemap(w, h, group_gap=8, gap=3, radius=4, folders=None, files=None):
+    """The illustrative drive as an SVG treemap, w x h; optionally only the largest folders and files."""
+    groups = [sorted(g, key=lambda t: -t[1])[:files] for g in DISK]
+    groups = sorted(([g, sum(v for _, v in g)] for g in groups), key=lambda g: -g[1])[:folders]
+    defs = "".join(f'<linearGradient id="tm-{c}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="{shade(v, .06)}"/>'
+                   f'<stop offset="1" stop-color="{shade(v, -.05)}"/></linearGradient>' for c, v in CAT.items())
+    tiles = []
+    for (gx, gy, gw, gh), (leaves, _) in zip(squarify([t for _, t in groups], 0, 0, w, h), groups):
+        gx, gy, gw, gh = gx + group_gap / 2, gy + group_gap / 2, gw - group_gap, gh - group_gap
+        for (x, y, tw, th), (cat, _) in zip(squarify([v for _, v in leaves], gx, gy, gw, gh), leaves):
+            tiles.append(f'<rect x="{x + gap / 2:.1f}" y="{y + gap / 2:.1f}" width="{max(0, tw - gap):.1f}" '
+                         f'height="{max(0, th - gap):.1f}" rx="{radius}" fill="url(#tm-{cat})"/>')
+    return (f'<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="0 0 {w} {h}" style="display:block">'
+            f'<defs>{defs}</defs>{"".join(tiles)}</svg>')
+
+
+def nsis_header():
+    """150 x 57, left of the installer's page title, on the window's white."""
+    return shoot(f'''<div style="position:relative;width:150px;height:57px;background:#fff">
+<img src="icon-40.svg" style="position:absolute;left:10px;top:9px;width:40px;height:40px">
+<div style="position:absolute;left:56px;top:0;height:57px;display:flex;align-items:center;
+font:600 21px {DISPLAY};color:#1a1a1a">WinBS</div></div>''', 150, 57)
+
+
+def nsis_sidebar():
+    """164 x 314, beside the installer's Welcome and Finish pages."""
+    return shoot(f'''<div style="position:relative;width:164px;height:314px;background:#eef1f5;overflow:hidden">
+<img src="icon-80.svg" style="position:absolute;left:42px;top:44px;width:80px;height:80px">
+<div style="position:absolute;left:0;right:0;top:132px;text-align:center;font:600 24px {DISPLAY};color:#1a1a1a">WinBS</div>
+<div style="position:absolute;left:-5px;top:198px">{treemap(174, 124, group_gap=6, gap=3, radius=3, folders=4, files=3)}</div>
+</div>''', 164, 314)
+
+
+def social_preview():
+    """1280 x 640 for the GitHub repository's social preview."""
+    return shoot(f'''<div style="position:relative;width:1280px;height:640px;background:#f3f3f3;overflow:hidden">
+<div style="position:absolute;left:88px;top:0;bottom:0;width:600px;display:flex;flex-direction:column;justify-content:center">
+<img src="icon-144.svg" style="width:144px;height:144px;margin-left:-9px">
+<div style="font:600 112px/1 {DISPLAY};color:#1a1a1a;margin-top:14px;letter-spacing:-1px">WinBS</div>
+<div style="font:400 32px/1.3 {SANS};color:#3d3d3d;margin-top:22px">Storage analysis for Windows 10 and 11</div>
+<div style="font:400 21px/1.4 {SANS};color:#5c5c5c;margin-top:14px">Disk Analyzer · Junk Cleaner · Large Files · Duplicates · Startup</div>
+</div>
+<div style="position:absolute;left:712px;top:84px;width:640px;height:640px;box-sizing:border-box;padding:14px;
+background:#fff;border-radius:18px;box-shadow:0 10px 40px rgba(0,0,0,.14),0 0 0 1px rgba(0,0,0,.06)">
+{treemap(612, 612, group_gap=10, gap=4, radius=5)}</div>
+</div>''', 1280, 640)
+
+
 # --------------------------------------------------------------------------- main
 ICO = [16, 20, 24, 30, 32, 36, 40, 48, 60, 64, 72, 80, 96, 256]
 ICNS = [16, 32, 64, 128, 256, 512, 1024]
@@ -249,26 +352,28 @@ PNGS = {"32x32.png": 32, "64x64.png": 64, "128x128.png": 128, "128x128@2x.png": 
         "Square89x89Logo.png": 89, "Square107x107Logo.png": 107, "Square142x142Logo.png": 142,
         "Square150x150Logo.png": 150, "Square284x284Logo.png": 284, "Square310x310Logo.png": 310,
         "StoreLogo.png": 50}
-ABOUT = [48, 60, 72, 96]  # 48 px at 100, 125, 150 and 200% scaling
+APP = [48, 60, 64, 72, 80, 96, 128]  # 48 and 64 px at 100, 125, 150 and 200% scaling
 
 
 def main():
     icons, public, brand = ROOT / "src-tauri" / "icons", ROOT / "public", ROOT / "docs" / "brand"
     brand.mkdir(parents=True, exist_ok=True)
-    im = render(ICO + ICNS + list(PNGS.values()) + ABOUT)
+    im = render(ICO + ICNS + list(PNGS.values()) + APP)
 
     (icons / "winbs.svg").write_text(icon(256), encoding="utf-8")
     write_ico(icons / "icon.ico", {n: im[n] for n in ICO})
     im[1024].save(icons / "icon.icns", append_images=[im[n] for n in ICNS if n != 1024])
     for name, n in PNGS.items():
         im[n].save(icons / name, optimize=True)
-    for n in ABOUT:
+    for n in APP:
         im[n].save(public / f"icon-{n}.png", optimize=True)
-    if FONT.exists():
-        (brand / "winbs-lockup.svg").write_text(lockup("#1a1a1a"), encoding="utf-8")
-        (brand / "winbs-lockup-dark.svg").write_text(lockup("#ffffff"), encoding="utf-8")
-    else:
-        print("Segoe UI Variable not found; the lockups were not rebuilt.")
+    if not FONT.exists():
+        raise SystemExit("Segoe UI Variable is needed for the name; the icons were written, the rest was not.")
+    (brand / "winbs-lockup.svg").write_text(lockup("#1a1a1a"), encoding="utf-8")
+    (brand / "winbs-lockup-dark.svg").write_text(lockup("#ffffff"), encoding="utf-8")
+    nsis_header().convert("RGB").save(icons / "nsis-header.bmp")      # NSIS takes 24-bit BMP only
+    nsis_sidebar().convert("RGB").save(icons / "nsis-sidebar.bmp")
+    social_preview().convert("RGB").save(brand / "social-preview.png", optimize=True)
     print("Icons written.")
 
 
