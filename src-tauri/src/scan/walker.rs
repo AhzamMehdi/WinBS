@@ -16,8 +16,8 @@ use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::mpsc::SyncSender;
 use std::sync::{Arc, Condvar, Mutex};
 
-use crate::categories::extension_of;
-use crate::db::{DirTotal, WriteMsg};
+use crate::categories::{Category, extension_of};
+use crate::db::{CAT_SLOTS, DirTotal, WriteMsg};
 use crate::model::*;
 
 /// In-memory accumulator for one directory.
@@ -26,6 +26,8 @@ pub struct DirNode {
     pub parent: Option<Arc<DirNode>>,
     /// Sum of all descendant file sizes discovered so far.
     pub size: AtomicU64,
+    /// Descendant bytes per file category, in `Category::FILE_CATEGORIES` order.
+    pub cats: [AtomicU64; CAT_SLOTS],
     pub files: AtomicU64,
     pub dirs: AtomicU64,
     pub children: AtomicU64,
@@ -39,6 +41,7 @@ impl DirNode {
             id,
             parent,
             size: AtomicU64::new(0),
+            cats: Default::default(),
             files: AtomicU64::new(0),
             dirs: AtomicU64::new(0),
             children: AtomicU64::new(0),
@@ -48,10 +51,15 @@ impl DirNode {
     }
 
     /// Add a directory's own (non-recursive) contribution to it and all its ancestors.
-    fn propagate(self: &Arc<Self>, bytes: u64, files: u64, dirs: u64) {
+    fn propagate(self: &Arc<Self>, bytes: u64, cats: [u64; CAT_SLOTS], files: u64, dirs: u64) {
         let mut cur: Option<&DirNode> = Some(self);
         while let Some(n) = cur {
             n.size.fetch_add(bytes, Ordering::Relaxed);
+            for (slot, add) in n.cats.iter().zip(cats) {
+                if add > 0 {
+                    slot.fetch_add(add, Ordering::Relaxed);
+                }
+            }
             n.files.fetch_add(files, Ordering::Relaxed);
             n.dirs.fetch_add(dirs, Ordering::Relaxed);
             cur = n.parent.as_deref();
@@ -62,6 +70,7 @@ impl DirNode {
         DirTotal {
             id: self.id,
             size: self.size.load(Ordering::Relaxed),
+            cats: std::array::from_fn(|i| self.cats[i].load(Ordering::Relaxed)),
             file_count: self.files.load(Ordering::Relaxed),
             dir_count: self.dirs.load(Ordering::Relaxed),
             child_count: self.children.load(Ordering::Relaxed),
@@ -331,6 +340,7 @@ fn process_dir(
 
     let is_root = job.node.parent.is_none();
     let mut local_bytes = 0u64;
+    let mut local_cats = [0u64; CAT_SLOTS];
     let mut local_files = 0u64;
     let mut local_dirs_count = 0u64;
     let mut children = 0u64;
@@ -401,6 +411,9 @@ fn process_dir(
             local_bytes += size;
             local_files += 1;
             let extension = extension_of(&name);
+            if let Some(slot) = Category::for_extension(extension.as_deref()).bytes_slot() {
+                local_cats[slot] += size;
+            }
             batch.push(EntryRecord {
                 id,
                 parent_id: Some(job.node.id),
@@ -419,7 +432,7 @@ fn process_dir(
 
     job.node.children.store(children, Ordering::Relaxed);
     job.node.scanned.store(true, Ordering::Relaxed);
-    job.node.propagate(local_bytes, local_files, local_dirs_count);
+    job.node.propagate(local_bytes, local_cats, local_files, local_dirs_count);
     if is_root {
         ctx.top_level.root_files_bytes.fetch_add(local_bytes, Ordering::Relaxed);
     }

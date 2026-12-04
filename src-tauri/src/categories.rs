@@ -69,6 +69,13 @@ impl Category {
         }
     }
 
+    /// Slot in a folder's per-category byte totals: the position in `FILE_CATEGORIES`.
+    /// `None` for Folder and Other (a folder's "other" bytes are its size minus the slots).
+    /// The order must match BYTES_ORDER in src/lib/categories.ts.
+    pub fn bytes_slot(self) -> Option<usize> {
+        Self::FILE_CATEGORIES.iter().position(|&c| c == self)
+    }
+
     /// Category for a file extension (lowercase, without dot).
     pub fn for_extension(ext: Option<&str>) -> Category {
         let Some(ext) = ext else {

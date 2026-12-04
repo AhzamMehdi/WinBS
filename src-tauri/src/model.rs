@@ -135,6 +135,20 @@ pub struct EntryDto {
     pub read_only: bool,
     pub scan_state: ScanState,
     pub access: AccessStatus,
+    /// Folders: descendant bytes per file category, in `Category::FILE_CATEGORIES` order
+    /// (video, audio, image, document, archive, executable, code, data, system). The rest
+    /// of `size` is "other". Zero for files and for scans made before schema v3.
+    pub category_bytes: [u64; 9],
+    /// Rule-based safety guidance; filled in once the entry's full path is known.
+    pub safety: Option<crate::safety::Safety>,
+}
+
+impl EntryDto {
+    /// Attach safety guidance computed from the entry's absolute path.
+    pub fn with_path(mut self, path: &std::path::Path) -> Self {
+        self.safety = Some(crate::safety::classify(&path.to_string_lossy(), self.kind, self.attributes));
+        self
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]

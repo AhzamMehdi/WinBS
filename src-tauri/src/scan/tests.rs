@@ -84,6 +84,11 @@ fn folder_sizes_equal_sum_of_descendants() {
 
     let deep = child(&conn, sub.id, "deep");
     assert_eq!(deep.size, 5_007);
+    // Per-category bytes (video, audio, image, document, archive, executable, code, data,
+    // system): the 7-byte .MP4 is video, .bin files are data, a.txt is a document.
+    assert_eq!(deep.category_bytes, [7, 0, 0, 0, 0, 0, 0, 5_000, 0]);
+    assert_eq!(sub.category_bytes, [7, 0, 0, 0, 0, 0, 0, 6_000, 0]);
+    assert_eq!(root.category_bytes, [7, 0, 0, 100, 0, 0, 0, 6_000, 0]);
     let mp4 = child(&conn, deep.id, "d.MP4");
     assert_eq!(mp4.extension.as_deref(), Some("mp4"));
     assert_eq!(mp4.category, crate::categories::Category::Video);

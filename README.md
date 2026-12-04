@@ -1,26 +1,64 @@
 # WinBS
 
 Filesystem intelligence and storage analysis for Windows 10/11.
-Built with Rust + Tauri 2 + React + TypeScript + D3.
+Built with Rust + Tauri 2 + React + TypeScript + d3-hierarchy.
 
-**Milestone 1 (this version): read-only scanning and storage visualisation.**
-WinBS does not delete, move or modify any file. There is no AI, cleanup, uninstaller or
-registry functionality yet; those sections are shown in the UI as "Not available".
+**This version is read-only.** WinBS reads file information, the registry and the shell, but
+never deletes, moves or changes files, settings or startup entries. Commands that would
+change something (Clean, Uninstall, Enable/Disable) are shown but disabled until a safe
+removal pipeline exists.
 
-## Features
+## Interface
 
-- Drive detection: letter, label, filesystem, drive type, capacity, used and free space.
-  Drives that aren't ready (e.g. an empty card reader) are shown as unavailable and don't raise system dialogs.
-- Parallel, cancellable scanner for a whole drive or any chosen folder, with live progress
-  and partial results (largest top-level folders so far).
-- Folder sizes aggregated in memory, so the filesystem is traversed only once.
-- Results persisted in SQLite (`%APPDATA%\com.winbs.app\winbs.sqlite`).
-- Interactive canvas treemap (d3-hierarchy, two levels deep) with tooltips, click-to-open folders,
-  breadcrumbs, Backspace / Alt+↑ to go up, and file-type highlighting.
-- Sortable, paginated contents list (size / name / type / modified).
-- Name search across a whole scan, filterable by files/folders and file type.
-- Inspector panel with metadata, plus live size-on-disk and change detection re-read from disk when an item is selected.
-- Light, dark and system themes.
+A traditional Windows desktop layout, following Microsoft's Win32 guidelines (Segoe UI 9pt,
+23px controls, 22px list rows, 11px dialog margins), styled like current Windows 11 apps:
+
+- Native title bar that follows the Windows theme, a **menu bar** with access keys (Alt),
+  a per-tab **toolbar**, **Task Manager-style tabs** and a paned **status bar**.
+- Details-view list views like File Explorer: sortable and resizable columns, keyboard
+  navigation, right-click menus, virtualised rows, real Windows file/app/drive icons and
+  type names.
+- Tools > Options is a property sheet (General, Appearance, Safety and privacy) with
+  OK/Cancel/Apply; Help has keyboard shortcuts and About.
+- Light, dark or system theme; optional Windows accent colour; binary or decimal units.
+
+### Tabs
+
+| Tab | What it shows | Data source |
+| --- | --- | --- |
+| Drives | Capacity, free space, apps and junk at a glance | Win32 volume APIs |
+| Disk Analyzer | Tree list over a treemap, address bar, details pane, search | Scan database |
+| Junk Cleaner | Temp files, Windows/browser/app caches, thumbnails, logs, Recycle Bin | Read-only walk of known locations, `SHQueryRecycleBin` |
+| Installed Apps | Name, publisher, install date, size, version, safety | Uninstall registry keys (+ measured folder size from scans) |
+| Startup | Startup apps with the enabled state Task Manager uses | Run keys, Startup folders, `StartupApproved` |
+| Large Files | Largest files by size and type | Scan database |
+| Duplicates | Same-size candidates, verified byte for byte on request | Scan database + read-only file comparison |
+| Empty Folders | Topmost folders with no files or links anywhere inside | Scan database |
+| Insights | Space by type, by age, top extensions, where data lives | Scan database |
+
+## Safety guidance
+
+Every file, folder, app and startup entry gets a rule-based rating: **Generally safe**,
+**Review first** or **Protected**, with the reason. Rules match known Windows locations
+only (e.g. `%TEMP%`, browser cache folders, `C:\Windows`, `pagefile.sys`); names alone are
+never trusted, and anything unrecognised is "Review first". Red, yellow and green are
+reserved for these ratings and are not used for anything else.
+
+## Treemap colours
+
+Every file type has its own traditional colour: programs red, video purple, pictures orange,
+documents blue, code green, archives yellow, audio pink, data cyan, system files brown,
+other grey (`--cat-*` in `src/index.css`, light and dark). Any two types can touch in a
+treemap; every pair is at least 16.5 OKLab ΔE apart in normal vision, but nine hues cannot
+all stay apart for colour-blind readers, so colour is never the only cue: tiles are labelled
+with name, size, share and type, the tooltip lists a folder's bytes by type, and the legend
+under the map isolates one type on click.
+
+Folder tiles take the colour of their largest type, with a strip along the bottom edge
+showing the full mix; the per-type bytes are tallied during the scan (schema v3). Scans
+made before v3 show folders as "other" until rescanned. When a type is highlighted, each
+folder fills from the bottom by its share of that type. The "Space by file type" insight
+uses the same colours.
 
 ## Development
 
@@ -33,60 +71,44 @@ pnpm tauri build        # build the NSIS installer
 cd src-tauri && cargo test
 ```
 
-Opt-in real-world scan check (read-only; asserts that folder sizes equal the sum of their children):
+> On machines low on memory, build with `CARGO_BUILD_JOBS=1` or `2`. Errors such as
+> `memory allocation ... failed` or `invalid metadata files` mean the build ran out of memory.
+
+Opt-in real-world scan check (read-only):
 
 ```sh
 cd src-tauri
 WINBS_SCAN_PATH='D:\some\folder' cargo test --release real_directory -- --ignored --nocapture
 ```
 
-Set `WINBS_LOG=debug` for verbose logs. Logs go to `%LOCALAPPDATA%\com.winbs.app\logs\winbs.log`.
-
-> If the build fails with `memory allocation ... failed`, `invalid metadata files` or
-> `STATUS_STACK_BUFFER_OVERRUN`, the machine is out of commit memory. Build with fewer jobs
-> (`CARGO_BUILD_JOBS=2`), or increase the pagefile.
-
 ## Architecture
 
 ```
 src-tauri/src/
-  scan/walker.rs   parallel traversal (OS threads + LIFO work queue), in-memory folder accumulators
-  scan/mod.rs      orchestration: scan record, writer thread, progress reporter, finalisation
-  scan/tests.rs    traversal / size / junction / access-denied / cancellation / persistence tests
-  db.rs            SQLite schema, streaming writer, read queries (tree, children, search, ancestors)
-  platform.rs      Win32: drives, elevation, size on disk (read-only)
-  commands.rs      typed Tauri commands (no shell, no filesystem writes)
-  categories.rs    descriptive file-type categories (not a safety signal)
+  scan/          parallel, cancellable walker; folder totals (size, counts, bytes per type)
+  db.rs          SQLite schema (versioned), streaming writer, tree/children/search queries
+  tools.rs       large files, duplicate candidates, empty folders, insights, path lookup
+  dupes.rs       byte-for-byte duplicate verification (skips online-only and changed files)
+  junk.rs        read-only measurement of known junk locations
+  apps.rs        installed apps from the Uninstall registry keys
+  startup.rs     startup entries, .lnk parsing, version resources
+  safety.rs      rule-based safety guidance
+  shell.rs       shell icons/type names (COM worker thread), Explorer, Properties, elevation
+  winreg.rs      minimal read-only registry wrapper
+  cmd_*.rs, commands.rs   typed Tauri commands (no shell access for the UI)
 src/
-  lib/             typed API wrappers, store, formatting
-  components/      Treemap (canvas), Inspector, lists, breadcrumbs
-  views/           Overview, Storage Map, Settings, placeholders
+  win/           Win32-style controls: menus, list view, treemap, dialogs, splitters
+  tabs/          one file per tab, plus shared panes and menus
+  lib/           typed API, store, settings, formatting, icon cache
 ```
-
-Key decisions:
-
-- **Blocking I/O on OS threads.** Directory listing is a blocking syscall. On Windows,
-  `DirEntry::metadata()` comes from the `FindFirstFileExW` data, so files are never opened.
-- **Reparse points are never followed.** Symlinks, junctions and mount points are recorded
-  as `link` entries, which rules out cycles and double counting. Cloud placeholders (e.g.
-  OneDrive) are not name-surrogate reparse points and are traversed normally.
-- **Bounded memory.** File rows stream to the SQLite writer through a bounded channel. Only
-  directory nodes stay in memory.
-- **No full paths in the database.** Paths are rebuilt from the parent chain on demand. Each
-  scan's entry IDs form a contiguous range, which makes deleting old scans cheap.
-- **Exact treemap areas.** Children that aren't loaded are summarised as "N smaller items".
-- `PRAGMA user_version` versions the schema for future tables (applications, classification,
-  cleanup history).
 
 ## Known limitations
 
-- Hard-linked files (common in `C:\Windows\WinSxS`) are counted once per link, so a full C:
-  scan can total more than the volume's used space. Deduplicating needs per-file handles,
-  which would be much slower.
-- Sizes are logical sizes. Size on disk (compression, sparse files, cloud placeholders) is
-  measured only for the selected file in the inspector.
-- Without administrator rights, protected folders (e.g. `System Volume Information`) are
-  counted as unreadable and excluded from totals.
-- Uses directory enumeration, not raw MFT reading, so it is slower than MFT-based tools
-  on very large NTFS volumes.
-- Only the newest scan per root is kept. A cancelled scan does not replace the last complete one.
+- Hard-linked files (common in `C:\Windows\WinSxS`) are counted once per link in scans.
+  The Duplicates tab detects hard links when it compares contents.
+- Without administrator rights, protected folders are counted as unreadable;
+  File > Restart as administrator relaunches WinBS elevated.
+- Microsoft Store apps, scheduled tasks and services are not listed yet.
+- Scans made before schema v2 show folder tiles in grey until the drive is rescanned.
+- Directory enumeration is used rather than raw MFT reading, so very large NTFS volumes
+  scan slower than MFT-based tools.

@@ -1,144 +1,273 @@
-import { useEffect, type ComponentType, type SVGProps } from "react";
+// WinBS main window: menu bar, the current tab's toolbar, Task Manager-style tabs,
+// the tab page and a status bar.
+
+import { memo, useEffect, useMemo, useState, type ComponentType } from "react";
+import { api, errorMessage } from "./lib/api";
+import { formatBytes, formatCount } from "./lib/format";
 import {
-  IconApps,
-  IconBroom,
-  IconClose,
-  IconLock,
-  IconMap,
-  IconOverview,
-  IconSettings,
-  IconShield,
-} from "./components/Icons";
-import { initApp, setState, useApp, type View } from "./lib/store";
-import { OverviewView } from "./views/OverviewView";
-import { PlaceholderView, SettingsView } from "./views/OtherViews";
-import { StorageMapView } from "./views/StorageMapView";
+  TABS,
+  copyText,
+  getState,
+  initApp,
+  loadApps,
+  loadStartup,
+  measureJunk,
+  notify,
+  restartAsAdmin,
+  scanAllDrives,
+  setState,
+  setTab,
+  startScan,
+  stopScan,
+  updateSettings,
+  useApp,
+  type TabId,
+} from "./lib/store";
+import { DialogHost } from "./dialogs";
+import { AnalyzerTab } from "./tabs/AnalyzerTab";
+import { AppsTab } from "./tabs/AppsTab";
+import { DrivesTab } from "./tabs/DrivesTab";
+import { JunkTab } from "./tabs/JunkTab";
+import { DuplicatesTab, EmptyFoldersTab, InsightsTab, LargeFilesTab } from "./tabs/ScanTools";
+import { SlotContext, properties, reveal } from "./tabs/shared";
+import { StartupTab } from "./tabs/StartupTab";
+import { pickFolderAndScan, scanTargets } from "./tabs/scanMenu";
+import { InfoBar, ProgressBar } from "./win/Controls";
+import { G, Glyph } from "./win/Glyph";
+import { ContextMenuHost, MenuBar, type MenuItem, type TopMenu } from "./win/Menu";
 
-interface NavItem {
-  view: View;
-  label: string;
-  icon: ComponentType<SVGProps<SVGSVGElement>>;
-  available: boolean;
+const PAGES: Record<TabId, ComponentType> = {
+  drives: DrivesTab,
+  analyzer: AnalyzerTab,
+  junk: JunkTab,
+  apps: AppsTab,
+  startup: StartupTab,
+  large: LargeFilesTab,
+  duplicates: DuplicatesTab,
+  empty: EmptyFoldersTab,
+  insights: InsightsTab,
+};
+
+/** The active tab, isolated from shell re-renders (menus, status, notices). */
+const PageHost = memo(function PageHost({ tab }: { tab: TabId }) {
+  const Page = PAGES[tab];
+  return <Page />;
+});
+
+function refreshCurrent() {
+  window.dispatchEvent(new Event("winbs:refresh"));
 }
 
-const NAV: NavItem[] = [
-  { view: "overview", label: "Overview", icon: IconOverview, available: true },
-  { view: "map", label: "Storage Map", icon: IconMap, available: true },
-  { view: "cleanup", label: "Smart Cleanup", icon: IconBroom, available: false },
-  { view: "applications", label: "Applications", icon: IconApps, available: false },
-  { view: "intelligence", label: "File Intelligence", icon: IconShield, available: false },
-  { view: "settings", label: "Settings", icon: IconSettings, available: true },
-];
-
-function Sidebar() {
-  const view = useApp((s) => s.view);
-  const running = useApp((s) => s.runningScanId != null);
-  const elevated = useApp((s) => s.system?.elevated);
-  return (
-    <aside className="flex w-56 shrink-0 flex-col border-r border-line bg-surface">
-      <div className="flex items-center gap-2 px-4 pb-4 pt-5">
-        <div className="flex h-7 w-7 items-center justify-center rounded-md bg-accent text-[12px] font-bold text-white">W</div>
-        <div>
-          <div className="text-[14px] font-semibold leading-tight">WinBS</div>
-          <div className="text-[11px] leading-tight text-faint">Storage intelligence</div>
-        </div>
-      </div>
-      <nav className="flex flex-1 flex-col gap-0.5 px-2">
-        {NAV.map((item) => {
-          const active = view === item.view;
-          const Icon = item.icon;
-          return (
-            <button
-              key={item.view}
-              type="button"
-              onClick={() => setState({ view: item.view })}
-              className={`flex h-8 items-center gap-2.5 rounded-md px-2.5 text-left text-[13px] ${
-                active ? "bg-surface-3 font-medium text-fg" : "text-muted hover:bg-surface-2 hover:text-fg"
-              } ${item.available ? "" : "opacity-60"}`}
-            >
-              <Icon />
-              <span className="flex-1">{item.label}</span>
-              {item.view === "map" && running && <span className="h-1.5 w-1.5 rounded-full bg-accent" title="Scan running" />}
-              {!item.available && <span className="text-[10px] uppercase tracking-wide text-faint">Soon</span>}
-            </button>
-          );
-        })}
-      </nav>
-      <div className="border-t border-line px-4 py-3 text-[11px] text-faint">
-        <div className="flex items-center gap-1.5">
-          <IconLock width={12} height={12} />
-          {elevated == null ? "…" : elevated ? "Administrator" : "Standard user"}
-        </div>
-        <div className="mt-0.5">Read-only · no deletion</div>
-      </div>
-    </aside>
-  );
-}
-
-function NoticeBar() {
-  const notice = useApp((s) => s.notice);
-  if (!notice) return null;
-  return (
-    <div
-      className={`flex items-center gap-3 border-b border-line px-4 py-2 text-[12px] ${
-        notice.kind === "error" ? "bg-danger-soft text-danger" : "bg-accent-soft text-fg"
-      }`}
-      role={notice.kind === "error" ? "alert" : "status"}
-    >
-      <span className="flex-1">{notice.text}</span>
-      <button type="button" onClick={() => setState({ notice: null })} aria-label="Dismiss" className="opacity-70 hover:opacity-100">
-        <IconClose width={14} height={14} />
-      </button>
-    </div>
-  );
-}
-
-function Content() {
-  const view = useApp((s) => s.view);
-  switch (view) {
-    case "overview":
-      return <OverviewView />;
-    case "map":
-      return <StorageMapView />;
-    case "settings":
-      return <SettingsView />;
-    case "cleanup":
-      return (
-        <PlaceholderView
-          title="Smart Cleanup"
-          description="Reviewing and safely removing cleanup candidates, with quarantine and restore. Requires the File Intelligence engine first."
-        />
-      );
-    case "applications":
-      return (
-        <PlaceholderView
-          title="Applications"
-          description="Installed applications, their storage, official uninstallers and leftover review."
-        />
-      );
-    case "intelligence":
-      return (
-        <PlaceholderView
-          title="File Intelligence"
-          description="Deterministic local classification of files as safe to review, needs review, or protected."
-        />
-      );
+function focusSearch() {
+  const el = document.querySelector<HTMLInputElement>("[data-page-search]");
+  if (el) {
+    el.focus();
+    el.select();
   }
 }
 
+function useMenus(): TopMenu[] {
+  const tab = useApp((s) => s.tab);
+  const settings = useApp((s) => s.settings);
+  const running = useApp((s) => s.runningScanId != null);
+  const elevated = useApp((s) => s.system?.elevated ?? false);
+  const selection = useApp((s) => s.selection);
+  const scan = useApp((s) => s.scans.find((x) => x.id === s.scanId) ?? null);
+  // Rebuilt when drives change so the Scan submenu is current.
+  const drives = useApp((s) => s.drives);
+
+  return useMemo<TopMenu[]>(() => {
+    const view: MenuItem[] = [
+      ...TABS.map<MenuItem>((t, i) => ({ label: t.label, shortcut: `Ctrl+${i + 1}`, radio: true, checked: tab === t.id, onClick: () => setTab(t.id) })),
+      { separator: true },
+      { label: "&Details pane", checked: settings.showDetails, onClick: () => updateSettings({ showDetails: !settings.showDetails }) },
+      { label: "&Status bar", checked: settings.showStatusBar, onClick: () => updateSettings({ showStatusBar: !settings.showStatusBar }) },
+      { separator: true },
+      {
+        label: "Treemap &colors",
+        submenu: [
+          { label: "By file &type", radio: true, checked: settings.treemapColors === "type", onClick: () => updateSettings({ treemapColors: "type" }) },
+          { label: "By &safety", radio: true, checked: settings.treemapColors === "safety", onClick: () => updateSettings({ treemapColors: "safety" }) },
+        ],
+      },
+      { label: "Treemap &labels", checked: settings.treemapLabels, onClick: () => updateSettings({ treemapLabels: !settings.treemapLabels }) },
+      {
+        label: "T&heme",
+        submenu: [
+          { label: "Use my &Windows setting", radio: true, checked: settings.theme === "system", onClick: () => updateSettings({ theme: "system" }) },
+          { label: "&Light", radio: true, checked: settings.theme === "light", onClick: () => updateSettings({ theme: "light" }) },
+          { label: "&Dark", radio: true, checked: settings.theme === "dark", onClick: () => updateSettings({ theme: "dark" }) },
+        ],
+      },
+      { separator: true },
+      { label: "&Refresh", shortcut: "F5", onClick: refreshCurrent },
+    ];
+    return [
+      {
+        label: "&File",
+        items: [
+          { label: "Restart as &administrator", disabled: elevated || running, title: elevated ? "Already running as administrator" : "Stop the scan first", onClick: () => void restartAsAdmin() },
+          { label: "&Clear scan history…", disabled: running, onClick: () => setState({ dialog: "clearHistory" }) },
+          { separator: true },
+          { label: "E&xit", shortcut: "Alt+F4", onClick: () => void api.quit() },
+        ],
+      },
+      {
+        label: "&Edit",
+        items: [
+          { label: "Copy &path", shortcut: "Ctrl+Shift+C", disabled: !selection, onClick: () => selection && void copyText(selection.path) },
+          { label: "Copy &name", disabled: !selection, onClick: () => selection && void copyText(selection.name) },
+          { separator: true },
+          { label: "&Find…", shortcut: "Ctrl+F", onClick: focusSearch },
+        ],
+      },
+      { label: "&View", items: view },
+      {
+        label: "&Scan",
+        items: [
+          { label: "Scan &drive", submenu: scanTargets().slice(0, (drives ?? []).length), disabled: running },
+          { label: "Scan a &folder…", shortcut: "Ctrl+O", disabled: running, onClick: () => void pickFolderAndScan() },
+          { label: "Scan &all local drives", disabled: running, onClick: () => void scanAllDrives().then(() => setTab("analyzer")) },
+          { label: "&Rescan", disabled: running || !scan, onClick: () => scan && void startScan(scan.rootPath) },
+          { label: "&Stop scan", disabled: !running, onClick: () => void stopScan() },
+          { separator: true },
+          { label: "Measure &junk again", onClick: () => void measureJunk() },
+          { label: "Refresh installed &apps", onClick: () => void loadApps() },
+          { label: "Refresh start&up apps", onClick: () => void loadStartup() },
+        ],
+      },
+      {
+        label: "&Tools",
+        items: [
+          { label: "Show in File &Explorer", disabled: !selection, onClick: () => selection && reveal(selection.path) },
+          { label: "P&roperties", shortcut: "Alt+Enter", disabled: !selection, onClick: () => selection && properties(selection.path) },
+          { separator: true },
+          { label: "&Options…", onClick: () => setState({ dialog: "options" }) },
+        ],
+      },
+      {
+        label: "&Help",
+        items: [
+          { label: "&Keyboard shortcuts", onClick: () => setState({ dialog: "shortcuts" }) },
+          { separator: true },
+          { label: "&About WinBS", onClick: () => setState({ dialog: "about" }) },
+        ],
+      },
+    ];
+  }, [tab, settings, running, elevated, selection, scan, drives]);
+}
+
+function useGlobalKeys() {
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (getState().dialog) return;
+      const k = e.key;
+      const ctrl = e.ctrlKey && !e.altKey;
+      if (ctrl && /^[1-9]$/.test(k) && Number(k) <= TABS.length) {
+        setTab(TABS[Number(k) - 1].id);
+      } else if (ctrl && k === "Tab") {
+        const i = TABS.findIndex((t) => t.id === getState().tab);
+        setTab(TABS[(i + (e.shiftKey ? TABS.length - 1 : 1)) % TABS.length].id);
+      } else if (ctrl && k.toLowerCase() === "f") {
+        focusSearch();
+      } else if (ctrl && k.toLowerCase() === "o") {
+        if (getState().runningScanId == null) void pickFolderAndScan();
+      } else if (ctrl && e.shiftKey && k.toLowerCase() === "c") {
+        const s = getState().selection;
+        if (s) void copyText(s.path);
+      } else if (e.altKey && k === "Enter") {
+        const s = getState().selection;
+        if (s) properties(s.path);
+      } else if (k === "F5") {
+        refreshCurrent();
+      } else if ((ctrl && ["r", "p", "s", "u", "g", "j"].includes(k.toLowerCase())) || k === "F3" || k === "F7") {
+        // Browser shortcuts that make no sense in a desktop app.
+      } else {
+        return;
+      }
+      e.preventDefault();
+    };
+    // Block the browser's right-click menu everywhere except editable text.
+    const onContext = (e: MouseEvent) => {
+      const t = e.target as HTMLElement;
+      if (t.closest("input, textarea, .selectable")) return;
+      e.preventDefault();
+    };
+    window.addEventListener("keydown", onKey);
+    window.addEventListener("contextmenu", onContext);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("contextmenu", onContext);
+    };
+  }, []);
+}
+
+function useStatusBar() {
+  const progress = useApp((s) => s.progress);
+  const running = useApp((s) => s.runningScanId != null);
+  const elevated = useApp((s) => s.system?.elevated);
+  const [slot, setSlot] = useState<HTMLElement | null>(null);
+  return { slot, setSlot, node: (
+    <footer className="statusbar" role="status">
+      <div style={{ minWidth: 210 }}>
+        {running ? (
+          <>
+            <ProgressBar width={60} label="Scanning" />
+            Scanning {progress ? `${formatCount(progress.files)} files, ${formatBytes(progress.bytes)}` : "…"}
+          </>
+        ) : (
+          "Ready"
+        )}
+      </div>
+      <div ref={setSlot} className="status-slot" />
+      <div className="ml-auto" title={elevated ? "Running as administrator" : "Running as a standard user"}>
+        <Glyph g={G.admin} size={12} />
+        {elevated == null ? "" : elevated ? "Administrator" : "Standard user"}
+      </div>
+    </footer>
+  ) };
+}
+
 export default function App() {
+  const tab = useApp((s) => s.tab);
+  const showStatus = useApp((s) => s.settings.showStatusBar);
+  const notice = useApp((s) => s.notice);
+  const dialog = useApp((s) => s.dialog);
+  const menus = useMenus();
+  const [toolbar, setToolbar] = useState<HTMLElement | null>(null);
+  const status = useStatusBar();
+  useGlobalKeys();
+
   useEffect(() => {
     void initApp();
+    // Show the window after the first paint so it never flashes unstyled.
+    requestAnimationFrame(() => requestAnimationFrame(() => api.appReady().catch((e) => notify("error", errorMessage(e)))));
   }, []);
+
   return (
-    <div className="flex h-full">
-      <Sidebar />
-      <main className="flex min-w-0 flex-1 flex-col">
-        <NoticeBar />
-        <div className="min-h-0 flex-1">
-          <Content />
+    <SlotContext.Provider value={{ toolbar, status: status.slot }}>
+      <div className="flex h-full flex-col">
+        <MenuBar menus={menus} disabled={dialog != null} />
+        <div ref={setToolbar} className="toolbar" role="toolbar" aria-label="Commands" />
+        <div className="tabstrip" role="tablist" aria-label="Sections">
+          {TABS.map((t) => (
+            <button key={t.id} type="button" role="tab" className="tab" aria-selected={tab === t.id} onClick={() => setTab(t.id)}>
+              {t.label}
+            </button>
+          ))}
         </div>
-      </main>
-    </div>
+        {notice && (
+          <InfoBar kind={notice.kind === "error" ? "warning" : "info"} onClose={() => setState({ notice: null })}>
+            {notice.text}
+          </InfoBar>
+        )}
+        <main className="flex min-h-0 flex-1 flex-col" style={{ background: "var(--pane)" }} role="tabpanel" aria-label={TABS.find((t) => t.id === tab)?.label}>
+          <PageHost key={tab} tab={tab} />
+        </main>
+        {showStatus && status.node}
+      </div>
+      <ContextMenuHost />
+      <DialogHost />
+    </SlotContext.Provider>
   );
 }

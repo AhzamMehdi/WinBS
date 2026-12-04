@@ -1,4 +1,4 @@
-// Mirrors the Rust DTOs in src-tauri/src/model.rs. Keep in sync.
+// Mirrors the Rust DTOs (src-tauri/src/model.rs, apps.rs, startup.rs, junk.rs, tools.rs, dupes.rs).
 
 export type EntryKind = "file" | "directory" | "link";
 export type AccessStatus = "ok" | "denied" | "error";
@@ -6,6 +6,7 @@ export type ScanState = "scanned" | "notFollowed" | "notScanned";
 export type ScanStatus = "running" | "completed" | "cancelled" | "failed";
 export type ScanPhase = "enumerating" | "finalizing";
 export type DriveType = "fixed" | "removable" | "network" | "optical" | "ramDisk" | "unknown";
+export type SafetyLevel = "safe" | "review" | "protected";
 
 export type Category =
   | "folder"
@@ -20,8 +21,14 @@ export type Category =
   | "system"
   | "other";
 
-export type SortKey = "size" | "name" | "type" | "modified";
+export type SortKey = "size" | "name" | "type" | "modified" | "files";
 export type KindFilter = "all" | "files" | "folders";
+
+export interface Safety {
+  level: SafetyLevel;
+  rule: string;
+  reason: string;
+}
 
 export interface Entry {
   id: number;
@@ -42,6 +49,10 @@ export interface Entry {
   readOnly: boolean;
   scanState: ScanState;
   access: AccessStatus;
+  /** Folders: bytes beneath them per file type, in BYTES_ORDER (lib/categories.ts); the
+   *  rest of `size` is "other". Zero for files and for scans made before this existed. */
+  categoryBytes: number[];
+  safety: Safety | null;
 }
 
 export interface ScanSummary {
@@ -80,15 +91,10 @@ export interface ScanProgress {
 
 export type ScanEvent = ({ type: "progress" } & ScanProgress) | ({ type: "finished" } & ScanSummary);
 
-export interface Aggregate {
-  count: number;
-  size: number;
-}
-
 export interface TreeNode {
   entry: Entry;
   children: TreeNode[];
-  others: Aggregate | null;
+  others: { count: number; size: number } | null;
 }
 
 export interface Crumb {
@@ -118,14 +124,20 @@ export interface EntryDetails {
   live: LiveInfo;
 }
 
-export interface SearchHit {
+export interface Hit {
   entry: Entry;
   path: string;
 }
 
 export interface SearchResult {
-  hits: SearchHit[];
+  hits: Hit[];
   truncated: boolean;
+}
+
+export interface HitList {
+  hits: Hit[];
+  truncated: boolean;
+  hiddenProtected: number;
 }
 
 export interface DriveInfo {
@@ -147,7 +159,145 @@ export interface SystemInfo {
   version: string;
 }
 
+export interface SystemDetails {
+  version: string;
+  elevated: boolean;
+  osName: string;
+  osBuild: string;
+  computerName: string;
+  webviewVersion: string;
+  databasePath: string;
+  databaseBytes: number;
+  logDir: string | null;
+}
+
+export interface AppSafety {
+  level: SafetyLevel;
+  reason: string;
+}
+
+export interface InstalledApp {
+  id: string;
+  name: string;
+  publisher: string | null;
+  version: string | null;
+  installedMs: number | null;
+  installedFromKeyTime: boolean;
+  estimatedSize: number | null;
+  measuredSize: number | null;
+  measuredEntryId: number | null;
+  measuredScanId: number | null;
+  installLocation: string | null;
+  uninstallCommand: string | null;
+  modifyAvailable: boolean;
+  windowsInstaller: boolean;
+  scope: "allUsers" | "currentUser";
+  architecture: string;
+  registryKey: string;
+  displayIcon: string | null;
+  helpLink: string | null;
+  aboutUrl: string | null;
+  comments: string | null;
+  hiddenReason: string | null;
+  safety: AppSafety;
+}
+
+export interface StartupItem {
+  id: string;
+  name: string;
+  entryName: string;
+  command: string;
+  targetPath: string | null;
+  targetExists: boolean;
+  publisher: string | null;
+  enabled: boolean | null;
+  scope: "allUsers" | "currentUser";
+  source: string;
+  location: string;
+  safety: AppSafety;
+}
+
+export interface JunkLocation {
+  label: string;
+  path: string;
+  files: number;
+  bytes: number;
+  status: "ok" | "partial" | "denied";
+  level: SafetyLevel;
+  reason: string;
+}
+
+export interface JunkCategory {
+  id: string;
+  name: string;
+  description: string;
+  unit: "files" | "items";
+  files: number;
+  bytes: number;
+  level: SafetyLevel;
+  locations: JunkLocation[];
+}
+
+export interface JunkReport {
+  categories: JunkCategory[];
+  measuredAtMs: number;
+  elapsedMs: number;
+}
+
+export interface DuplicateGroup {
+  size: number;
+  sameName: boolean;
+  potentialSavings: number;
+  files: Hit[];
+}
+
+export interface DuplicateCandidates {
+  groups: DuplicateGroup[];
+  hiddenProtected: number;
+}
+
+export interface Verification {
+  identical: number[][];
+  hardLinks: number[][];
+  unique: number[];
+  skipped: { entryId: number; reason: string }[];
+  bytesRead: number;
+  cancelled: boolean;
+}
+
+export interface Bucket {
+  label: string;
+  files: number;
+  bytes: number;
+}
+
+export interface Insights {
+  totalFiles: number;
+  totalBytes: number;
+  byCategory: [Category, Bucket][];
+  topExtensions: Bucket[];
+  byAge: Bucket[];
+  largestDirect: { hit: Hit; directBytes: number; directFiles: number }[];
+  hiddenBytes: number;
+  systemBytes: number;
+  links: number;
+  unreadableFolders: number;
+}
+
+export interface RuleInfo {
+  rule: string;
+  level: SafetyLevel;
+  reason: string;
+}
+
 export interface AppError {
   code: string;
   message: string;
 }
+
+export type IconRequest =
+  | { kind: "extension"; value: string; large?: boolean }
+  | { kind: "folder"; value?: string; large?: boolean }
+  | { kind: "drive"; value: string; large?: boolean }
+  | { kind: "file"; value: string; large?: boolean }
+  | { kind: "location"; value: string; large?: boolean };

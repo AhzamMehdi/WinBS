@@ -1,64 +1,140 @@
-// Minimal global store (no external dependency). Components subscribe with a selector
-// and only re-render when the selected slice changes, so 5 Hz progress updates do not
-// re-render the treemap.
+// Global app state. Components subscribe with a selector and re-render only when that
+// slice changes, so scan progress (5 Hz) never re-renders the list views or treemap.
 
 import { useSyncExternalStore } from "react";
 import { api, errorMessage } from "./api";
-import type { ScanEvent, ScanProgress, ScanSummary, SystemInfo } from "./types";
+import { setDecimalUnits } from "./format";
+import type { DriveInfo, InstalledApp, JunkReport, ScanEvent, ScanProgress, ScanSummary, StartupItem, SystemInfo } from "./types";
+import type { MenuItem } from "../win/Menu";
 
-export type View = "overview" | "map" | "cleanup" | "applications" | "intelligence" | "settings";
+export type TabId = "drives" | "analyzer" | "junk" | "apps" | "startup" | "large" | "duplicates" | "empty" | "insights";
+
+export const TABS: { id: TabId; label: string }[] = [
+  { id: "drives", label: "Drives" },
+  { id: "analyzer", label: "Disk Analyzer" },
+  { id: "junk", label: "Junk Cleaner" },
+  { id: "apps", label: "Installed Apps" },
+  { id: "startup", label: "Startup" },
+  { id: "large", label: "Large Files" },
+  { id: "duplicates", label: "Duplicates" },
+  { id: "empty", label: "Empty Folders" },
+  { id: "insights", label: "Insights" },
+];
+
 export type ThemePref = "system" | "light" | "dark";
 
-export interface Notice {
-  kind: "error" | "info";
-  text: string;
+export interface Settings {
+  theme: ThemePref;
+  useWindowsAccent: boolean;
+  decimalUnits: boolean;
+  /** 0 = automatic */
+  scanThreads: number;
+  startTab: TabId | "last";
+  lastTab: TabId;
+  showStatusBar: boolean;
+  showDetails: boolean;
+  treemapColors: "type" | "safety";
+  treemapLabels: boolean;
+  includeProtected: boolean;
+  analyzerSplit: number;
+  detailsWidth: number;
+  columns: Record<string, number[]>;
+}
+
+const DEFAULTS: Settings = {
+  theme: "system",
+  useWindowsAccent: true,
+  decimalUnits: false,
+  scanThreads: 0,
+  startTab: "drives",
+  lastTab: "drives",
+  showStatusBar: true,
+  showDetails: true,
+  treemapColors: "type",
+  treemapLabels: true,
+  includeProtected: false,
+  analyzerSplit: 0.55,
+  detailsWidth: 300,
+  columns: {},
+};
+
+function loadSettings(): Settings {
+  try {
+    const raw = localStorage.getItem("winbs.settings");
+    if (raw) return { ...DEFAULTS, ...(JSON.parse(raw) as Partial<Settings>) };
+  } catch {
+    /* storage unavailable or corrupt: use defaults */
+  }
+  return { ...DEFAULTS };
+}
+
+export type DialogId = "options" | "about" | "shortcuts" | "clearHistory" | null;
+
+export interface Loadable<T> {
+  data: T | null;
+  loading: boolean;
+  error: string | null;
 }
 
 export interface AppState {
-  view: View;
-  themePref: ThemePref;
+  tab: TabId;
+  settings: Settings;
   effectiveTheme: "light" | "dark";
   system: SystemInfo | null;
+  drives: DriveInfo[] | null;
   scans: ScanSummary[];
-  /** Live progress of the running scan, if any. */
   progress: ScanProgress | null;
   runningScanId: number | null;
-  /** Scan currently shown in the Storage Map. */
-  mapScanId: number | null;
-  /** Bumped when the shown scan's data changes (e.g. a scan finished). */
-  mapVersion: number;
-  notice: Notice | null;
-}
-
-type Listener = () => void;
-
-function readThemePref(): ThemePref {
-  try {
-    const v = localStorage.getItem("winbs.theme");
-    if (v === "light" || v === "dark" || v === "system") return v;
-  } catch {
-    /* storage unavailable */
-  }
-  return "system";
+  runningRoot: string | null;
+  /** Roots still to scan after the current one ("Scan all drives"). */
+  queue: string[];
+  queueTotal: number;
+  /** Scan shown in the Disk Analyzer and the scan-based tools. */
+  scanId: number | null;
+  dataVersion: number;
+  /** Ask the Disk Analyzer to select an entry. */
+  revealRequest: { scanId: number; entryId: number; nonce: number } | null;
+  apps: Loadable<InstalledApp[]>;
+  startup: Loadable<StartupItem[]>;
+  junk: Loadable<JunkReport>;
+  dialog: DialogId;
+  notice: { kind: "error" | "info"; text: string } | null;
+  contextMenu: { x: number; y: number; items: MenuItem[] } | null;
+  /** The item selected in the current tab, for Edit and Tools menu commands. */
+  selection: { name: string; path: string } | null;
 }
 
 const media = window.matchMedia("(prefers-color-scheme: dark)");
+const initialSettings = loadSettings();
+setDecimalUnits(initialSettings.decimalUnits);
 
 let state: AppState = {
-  view: "overview",
-  themePref: readThemePref(),
+  tab: initialSettings.startTab === "last" ? initialSettings.lastTab : initialSettings.startTab,
+  settings: initialSettings,
   effectiveTheme: "light",
   system: null,
+  drives: null,
   scans: [],
   progress: null,
   runningScanId: null,
-  mapScanId: null,
-  mapVersion: 0,
+  runningRoot: null,
+  queue: [],
+  queueTotal: 0,
+  scanId: null,
+  dataVersion: 0,
+  revealRequest: null,
+  apps: { data: null, loading: false, error: null },
+  startup: { data: null, loading: false, error: null },
+  junk: { data: null, loading: false, error: null },
+  dialog: null,
   notice: null,
+  contextMenu: null,
+  selection: null,
 };
-const listeners = new Set<Listener>();
 
-export function getState(): AppState {
+const listeners = new Set<() => void>();
+
+export function getState() {
   return state;
 }
 
@@ -67,132 +143,249 @@ export function setState(patch: Partial<AppState>) {
   listeners.forEach((l) => l());
 }
 
-function subscribe(l: Listener) {
-  listeners.add(l);
-  return () => listeners.delete(l);
-}
-
 export function useApp<T>(selector: (s: AppState) => T): T {
-  return useSyncExternalStore(subscribe, () => selector(state));
+  return useSyncExternalStore(
+    (l) => {
+      listeners.add(l);
+      return () => listeners.delete(l);
+    },
+    () => selector(state),
+  );
 }
 
-// ---------------------------------------------------------------------------
-// Theme
-// ---------------------------------------------------------------------------
+/** Publish the current tab's selection; no-op when nothing changed (avoids render loops). */
+export function setSelection(sel: { name: string; path: string } | null) {
+  const cur = state.selection;
+  if (cur === sel || (cur && sel && cur.name === sel.name && cur.path === sel.path)) return;
+  setState({ selection: sel });
+}
+
+export function notify(kind: "error" | "info", text: string) {
+  setState({ notice: { kind, text } });
+}
+
+// ---------------------------------------------------------------- settings & theme
+
+export function updateSettings(patch: Partial<Settings>) {
+  const settings = { ...state.settings, ...patch };
+  try {
+    localStorage.setItem("winbs.settings", JSON.stringify(settings));
+  } catch {
+    /* not persisted; still applied for this session */
+  }
+  if (patch.decimalUnits !== undefined) setDecimalUnits(settings.decimalUnits);
+  setState({ settings });
+  if (patch.theme !== undefined) applyTheme();
+  if (patch.useWindowsAccent !== undefined) void applyAccent();
+  if (patch.decimalUnits !== undefined) setState({ dataVersion: state.dataVersion + 1 });
+}
+
+export function setTab(tab: TabId) {
+  setState({ tab, selection: null });
+  if (state.settings.lastTab !== tab) updateSettings({ lastTab: tab });
+}
 
 function applyTheme() {
-  const effective = state.themePref === "system" ? (media.matches ? "dark" : "light") : state.themePref;
+  const pref = state.settings.theme;
+  const effective = pref === "system" ? (media.matches ? "dark" : "light") : pref;
   document.documentElement.dataset.theme = effective;
   if (effective !== state.effectiveTheme) setState({ effectiveTheme: effective });
+  api.setWindowTheme(pref).catch(() => undefined);
 }
 
-export function setThemePref(themePref: ThemePref) {
-  try {
-    localStorage.setItem("winbs.theme", themePref);
-  } catch {
-    /* ignore */
+async function applyAccent() {
+  const root = document.documentElement.style;
+  if (!state.settings.useWindowsAccent) {
+    root.removeProperty("--accent-light");
+    root.removeProperty("--accent-dark");
+    return;
   }
-  setState({ themePref });
-  applyTheme();
+  try {
+    const p = await api.accentPalette();
+    // Palette order: Light3, Light2, Light1, Base, Dark1, Dark2, Dark3. Windows uses
+    // Dark1 for accents on light surfaces and Light2 on dark ones.
+    if (p && p.length >= 7) {
+      root.setProperty("--accent-light", p[4]);
+      root.setProperty("--accent-dark", p[1]);
+    }
+  } catch {
+    /* keep defaults */
+  }
 }
 
-media.addEventListener("change", applyTheme);
+media.addEventListener("change", () => {
+  if (state.settings.theme === "system") applyTheme();
+});
+window.addEventListener("focus", () => void applyAccent());
 
-// ---------------------------------------------------------------------------
-// Scans
-// ---------------------------------------------------------------------------
+// ---------------------------------------------------------------- data loading
+
+export async function refreshDrives() {
+  try {
+    setState({ drives: await api.listDrives() });
+  } catch (e) {
+    notify("error", `Could not list drives. ${errorMessage(e)}`);
+  }
+}
 
 export async function refreshScans() {
   try {
-    setState({ scans: await api.listScans() });
+    const scans = await api.listScans();
+    setState({ scans });
+    if (state.scanId == null || !scans.some((s) => s.id === state.scanId)) {
+      const browsable = scans.find((s) => s.status === "completed" || s.status === "cancelled");
+      setState({ scanId: browsable?.id ?? null });
+    }
   } catch (e) {
-    setState({ notice: { kind: "error", text: `Could not load scan history: ${errorMessage(e)}` } });
+    notify("error", `Could not load saved scans. ${errorMessage(e)}`);
   }
 }
 
-let pollTimer: number | undefined;
+async function loadInto<K extends "apps" | "startup" | "junk">(key: K, fn: () => Promise<NonNullable<AppState[K]["data"]>>) {
+  setState({ [key]: { ...state[key], loading: true, error: null } } as Partial<AppState>);
+  try {
+    const data = await fn();
+    setState({ [key]: { data, loading: false, error: null } } as Partial<AppState>);
+  } catch (e) {
+    setState({ [key]: { ...state[key], loading: false, error: errorMessage(e) } } as Partial<AppState>);
+  }
+}
 
-/** After a UI reload the progress channel is gone; fall back to polling. */
-function pollActive() {
-  window.clearInterval(pollTimer);
-  pollTimer = window.setInterval(async () => {
-    try {
-      const p = await api.activeScan();
-      if (p) {
-        setState({ progress: p, runningScanId: p.scanId });
-      } else {
-        window.clearInterval(pollTimer);
-        setState({ progress: null, runningScanId: null });
-        await refreshScans();
-        setState({ mapVersion: state.mapVersion + 1 });
-      }
-    } catch {
-      window.clearInterval(pollTimer);
-    }
-  }, 500);
+export const loadApps = () => loadInto("apps", api.installedApps);
+export const loadStartup = () => loadInto("startup", api.startupItems);
+export function measureJunk() {
+  if (state.junk.loading) return Promise.resolve();
+  return loadInto("junk", api.measureJunk);
 }
 
 export async function initApp() {
   applyTheme();
+  await applyAccent();
   try {
     const [system, active] = await Promise.all([api.systemInfo(), api.activeScan()]);
     setState({ system });
     if (active) {
-      setState({ progress: active, runningScanId: active.scanId, mapScanId: active.scanId });
+      setState({ progress: active, runningScanId: active.scanId, runningRoot: active.rootPath });
       pollActive();
     }
   } catch (e) {
-    setState({ notice: { kind: "error", text: errorMessage(e) } });
+    notify("error", errorMessage(e));
   }
-  await refreshScans();
-  const latest = state.scans.find((s) => s.status === "completed" || s.status === "cancelled");
-  if (state.mapScanId == null && latest) setState({ mapScanId: latest.id });
+  await Promise.all([refreshDrives(), refreshScans()]);
+  // Read-only background inventory for the Drives tab.
+  void loadApps();
+  api
+    .junkReport()
+    .then((r) => (r ? setState({ junk: { data: r, loading: false, error: null } }) : measureJunk()))
+    .catch(() => undefined);
 }
 
-export async function startScan(path: string) {
+// ---------------------------------------------------------------- scanning
+
+let pollTimer: number | undefined;
+
+/** After a UI reload the progress channel is gone; poll until the scan ends. */
+function pollActive() {
+  window.clearInterval(pollTimer);
+  pollTimer = window.setInterval(async () => {
+    const p = await api.activeScan().catch(() => null);
+    if (p) {
+      setState({ progress: p });
+    } else {
+      window.clearInterval(pollTimer);
+      setState({ progress: null, runningScanId: null, runningRoot: null });
+      await refreshScans();
+      setState({ dataVersion: state.dataVersion + 1 });
+    }
+  }, 500);
+}
+
+export async function startScan(root: string) {
   if (state.runningScanId != null) {
-    setState({ notice: { kind: "info", text: "A scan is already running." } });
+    notify("info", "A scan is already running. Stop it or wait for it to finish.");
     return;
   }
+  const threads = state.settings.scanThreads || null;
   const onEvent = (ev: ScanEvent) => {
     if (ev.type === "progress") {
-      const { type: _t, ...progress } = ev;
-      setState({ progress });
+      const { type: _t, ...p } = ev;
+      setState({ progress: p });
     } else {
       const { type: _t, ...summary } = ev;
-      void onFinished(summary);
+      void scanFinished(summary);
     }
   };
   try {
-    const scanId = await api.startScan(path, onEvent);
-    setState({ runningScanId: scanId, mapScanId: scanId, view: "map", notice: null });
+    const id = await api.startScan(root, threads, onEvent);
+    setState({ runningScanId: id, runningRoot: root, scanId: id, notice: null });
     await refreshScans();
   } catch (e) {
-    setState({ notice: { kind: "error", text: errorMessage(e) } });
+    notify("error", errorMessage(e));
+    setState({ queue: [], queueTotal: 0 });
   }
 }
 
-async function onFinished(summary: ScanSummary) {
-  setState({ progress: null, runningScanId: null });
+async function scanFinished(summary: ScanSummary) {
+  setState({ progress: null, runningScanId: null, runningRoot: null });
   await refreshScans();
-  if (summary.status === "failed") {
-    setState({ notice: { kind: "error", text: `Scan failed: ${summary.message ?? "unknown error"}` } });
-  } else if (summary.status === "cancelled") {
-    setState({ notice: { kind: "info", text: "Scan cancelled. Showing partial results." } });
+  if (summary.status === "failed") notify("error", `The scan of ${summary.rootPath} failed. ${summary.message ?? ""}`);
+  if (summary.status === "cancelled") {
+    setState({ queue: [], queueTotal: 0 });
+    notify("info", `The scan of ${summary.rootPath} was stopped. Results are partial.`);
   }
-  setState({ mapVersion: state.mapVersion + 1 });
+  setState({ scanId: summary.status === "failed" ? state.scanId : summary.id, dataVersion: state.dataVersion + 1 });
+  // Installed-app sizes come from scans, so refresh them.
+  void loadApps();
+  const [next, ...rest] = state.queue;
+  if (next && summary.status !== "cancelled") {
+    setState({ queue: rest });
+    await startScan(next);
+  } else if (!next) {
+    setState({ queueTotal: 0 });
+  }
 }
 
-export async function cancelScan() {
-  const id = state.runningScanId;
-  if (id == null) return;
+/** Scan every available local fixed drive, one after another. */
+export async function scanAllDrives() {
+  await refreshDrives();
+  const roots = (state.drives ?? []).filter((d) => d.available && d.driveType === "fixed").map((d) => d.root);
+  if (roots.length === 0) {
+    notify("info", "No local drives are available to scan.");
+    return;
+  }
+  const [first, ...rest] = roots;
+  setState({ queue: rest, queueTotal: roots.length });
+  void measureJunk();
+  await startScan(first);
+}
+
+export async function stopScan() {
+  setState({ queue: [], queueTotal: 0 });
+  if (state.runningScanId != null) await api.cancelScan(state.runningScanId).catch((e) => notify("error", errorMessage(e)));
+}
+
+export function openInAnalyzer(scanId: number, entryId: number) {
+  setState({ scanId, tab: "analyzer", revealRequest: { scanId, entryId, nonce: Date.now() } });
+}
+
+export function openContextMenu(e: { clientX: number; clientY: number; preventDefault(): void }, items: MenuItem[]) {
+  e.preventDefault();
+  setState({ contextMenu: { x: e.clientX, y: e.clientY, items } });
+}
+
+export async function copyText(text: string) {
   try {
-    await api.cancelScan(id);
-  } catch (e) {
-    setState({ notice: { kind: "error", text: errorMessage(e) } });
+    await navigator.clipboard.writeText(text);
+  } catch {
+    notify("error", "Could not copy to the clipboard.");
   }
 }
 
-export function openScanInMap(scanId: number) {
-  setState({ mapScanId: scanId, view: "map" });
+export async function restartAsAdmin() {
+  try {
+    const restarted = await api.restartAsAdmin();
+    if (!restarted) notify("info", "WinBS is still running without administrator rights because the request was declined.");
+  } catch (e) {
+    notify("error", errorMessage(e));
+  }
 }

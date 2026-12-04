@@ -1,12 +1,23 @@
+mod apps;
 mod categories;
+mod cmd_system;
+mod cmd_tools;
 mod commands;
 mod db;
+mod dupes;
 mod error;
+mod junk;
 mod model;
 mod platform;
+mod safety;
 mod scan;
+mod shell;
+mod startup;
+mod tools;
+#[cfg(windows)]
+mod winreg;
 
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 
 use tauri::Manager;
 use tracing_subscriber::EnvFilter;
@@ -33,13 +44,15 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
-            init_logging(app.path().app_log_dir().ok());
+            let log_dir = app.path().app_log_dir().ok();
+            init_logging(log_dir.clone());
             let data_dir = app.path().app_data_dir()?;
             let db_path = data_dir.join("winbs.sqlite");
             db::init(&db_path)?;
             let elevated = platform::is_elevated();
             tracing::info!(db = %db_path.display(), elevated, version = env!("CARGO_PKG_VERSION"), "WinBS started");
-            app.manage(commands::AppState { db_path, elevated, active: Arc::new(Mutex::new(None)) });
+            app.manage(commands::AppState::new(db_path, log_dir, elevated));
+            cmd_system::show_window_fallback(app.handle());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -54,6 +67,31 @@ pub fn run() {
             commands::get_children,
             commands::get_entry_details,
             commands::search_entries,
+            cmd_system::get_icons,
+            cmd_system::get_type_names,
+            cmd_system::reveal_path,
+            cmd_system::reveal_entry,
+            cmd_system::show_properties,
+            cmd_system::show_entry_properties,
+            cmd_system::set_window_theme,
+            cmd_system::app_ready,
+            cmd_system::quit_app,
+            cmd_system::restart_as_admin,
+            cmd_system::clear_scan_history,
+            cmd_system::get_system_details,
+            cmd_system::get_accent_palette,
+            cmd_tools::list_installed_apps,
+            cmd_tools::list_startup_items,
+            cmd_tools::get_junk_report,
+            cmd_tools::measure_junk,
+            cmd_tools::find_large_files,
+            cmd_tools::find_duplicates,
+            cmd_tools::verify_duplicates,
+            cmd_tools::cancel_duplicate_verification,
+            cmd_tools::find_empty_folders,
+            cmd_tools::get_insights,
+            cmd_tools::list_safety_rules,
+            cmd_tools::locate_path,
         ])
         .run(tauri::generate_context!())
         .expect("error while running WinBS");

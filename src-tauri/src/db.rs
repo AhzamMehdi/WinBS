@@ -17,7 +17,22 @@ use crate::categories::Category;
 use crate::error::{AppError, AppResult};
 use crate::model::*;
 
-pub const SCHEMA_VERSION: i64 = 1;
+pub const SCHEMA_VERSION: i64 = 3;
+
+/// Per-folder byte columns, one per file category, in `Category::FILE_CATEGORIES` order.
+/// Added in schema v3; v2's media_bytes and program_bytes are left in place, unused.
+pub const CAT_COLUMNS: [&str; 9] = [
+    "video_bytes",
+    "audio_bytes",
+    "image_bytes",
+    "document_bytes",
+    "archive_bytes",
+    "executable_bytes",
+    "code_bytes",
+    "data_bytes",
+    "system_bytes",
+];
+pub const CAT_SLOTS: usize = CAT_COLUMNS.len();
 
 const SCHEMA_V1: &str = r#"
 CREATE TABLE IF NOT EXISTS scans (
@@ -85,6 +100,17 @@ pub fn init(path: &Path) -> AppResult<()> {
         )));
     }
     conn.execute_batch(SCHEMA_V1)?;
+    if version < 3 {
+        // v3: per-folder bytes by file category, for the treemap colours and legend.
+        // Scans made before it keep zeros, so their folders show as "other" until rescanned.
+        let cols: Vec<String> =
+            conn.prepare("SELECT name FROM pragma_table_info('entries')")?.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?;
+        for col in CAT_COLUMNS {
+            if !cols.iter().any(|c| c == col) {
+                conn.execute_batch(&format!("ALTER TABLE entries ADD COLUMN {col} INTEGER NOT NULL DEFAULT 0;"))?;
+            }
+        }
+    }
     conn.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))?;
 
     // Any scan still marked running belongs to a previous process that exited mid-scan.
@@ -200,6 +226,7 @@ pub fn prune_superseded(conn: &Connection, keep_scan_id: i64) -> AppResult<u64> 
 pub struct DirTotal {
     pub id: i64,
     pub size: u64,
+    pub cats: [u64; CAT_SLOTS],
     pub file_count: u64,
     pub dir_count: u64,
     pub child_count: u64,
@@ -247,12 +274,14 @@ pub fn run_writer(conn: Connection, scan_id: i64, rx: Receiver<WriteMsg>) -> App
                 since_commit += batch.len();
             }
             WriteMsg::DirTotals(totals) => {
-                let mut stmt = conn.prepare_cached(
+                let mut stmt = conn.prepare_cached(&format!(
                     "UPDATE entries SET size = ?2, file_count = ?3, dir_count = ?4, child_count = ?5,
-                                        access = ?6, scan_state = ?7
+                                        access = ?6, scan_state = ?7, {}
                      WHERE id = ?1",
-                )?;
+                    CAT_COLUMNS.iter().enumerate().map(|(i, c)| format!("{c} = ?{}", i + 8)).collect::<Vec<_>>().join(", ")
+                ))?;
                 for t in &totals {
+                    let c = t.cats.map(|b| b as i64);
                     stmt.execute(params![
                         t.id,
                         t.size as i64,
@@ -261,6 +290,15 @@ pub fn run_writer(conn: Connection, scan_id: i64, rx: Receiver<WriteMsg>) -> App
                         t.child_count as i64,
                         t.access.to_db(),
                         t.scan_state.to_db(),
+                        c[0],
+                        c[1],
+                        c[2],
+                        c[3],
+                        c[4],
+                        c[5],
+                        c[6],
+                        c[7],
+                        c[8],
                     ])?;
                 }
                 since_commit += totals.len();
@@ -279,10 +317,12 @@ pub fn run_writer(conn: Connection, scan_id: i64, rx: Receiver<WriteMsg>) -> App
 // Queries
 // ---------------------------------------------------------------------------
 
-const ENTRY_COLS: &str = "id, parent_id, name, kind, extension, size, file_count, dir_count, child_count,
-                          modified_ms, created_ms, attributes, scan_state, access";
+pub(crate) const ENTRY_COLS: &str = "id, parent_id, name, kind, extension, size, file_count, dir_count, child_count,
+                          modified_ms, created_ms, attributes, scan_state, access,
+                          video_bytes, audio_bytes, image_bytes, document_bytes, archive_bytes,
+                          executable_bytes, code_bytes, data_bytes, system_bytes";
 
-fn entry_from_row(r: &Row<'_>) -> rusqlite::Result<EntryDto> {
+pub(crate) fn entry_from_row(r: &Row<'_>) -> rusqlite::Result<EntryDto> {
     let kind = EntryKind::from_db(r.get(3)?);
     let extension: Option<String> = r.get(4)?;
     let attributes: u32 = r.get(11)?;
@@ -310,6 +350,14 @@ fn entry_from_row(r: &Row<'_>) -> rusqlite::Result<EntryDto> {
         read_only: attributes & attr::READONLY != 0,
         scan_state: ScanState::from_db(r.get(12)?),
         access: AccessStatus::from_db(r.get(13)?),
+        category_bytes: {
+            let mut b = [0u64; CAT_SLOTS];
+            for (i, slot) in b.iter_mut().enumerate() {
+                *slot = r.get::<_, i64>(14 + i)? as u64;
+            }
+            b
+        },
+        safety: None,
     })
 }
 
@@ -386,6 +434,7 @@ pub enum SortKey {
     Name,
     Type,
     Modified,
+    Files,
 }
 
 fn order_clause(sort: SortKey, descending: bool) -> String {
@@ -396,6 +445,7 @@ fn order_clause(sort: SortKey, descending: bool) -> String {
         // Folders first, then by extension.
         SortKey::Type => format!("kind = 1 DESC, extension COLLATE NOCASE {dir}, size DESC"),
         SortKey::Modified => format!("modified_ms {dir}, size DESC"),
+        SortKey::Files => format!("file_count {dir}, size DESC"),
     }
 }
 
@@ -416,7 +466,11 @@ pub fn children_page(
     );
     let mut stmt = conn.prepare(&sql)?;
     let rows = stmt.query_map(params![parent_id, limit as i64, offset as i64], entry_from_row)?;
-    Ok(ChildrenPage { items: rows.collect::<Result<_, _>>()?, total: total as u64, offset })
+    let parent_path = path_from_crumbs(&ancestors(conn, parent_id)?);
+    let items = rows
+        .map(|r| r.map(|e| { let p = parent_path.join(&e.name); e.with_path(&p) }))
+        .collect::<Result<_, _>>()?;
+    Ok(ChildrenPage { items, total: total as u64, offset })
 }
 
 fn largest_children(conn: &Connection, parent_id: i64, limit: u64) -> AppResult<Vec<EntryDto>> {
@@ -439,7 +493,8 @@ fn others_for(entry: &EntryDto, shown: &[TreeNode]) -> Option<Aggregate> {
 /// Only the largest `top_limit` children (and `nested_limit` grandchildren per folder)
 /// are returned; the rest are summarised in `others` so relative areas stay exact.
 pub fn tree(conn: &Connection, id: i64, depth: u32, top_limit: u64, nested_limit: u64) -> AppResult<TreeNode> {
-    let entry = get_entry(conn, id)?;
+    let base = path_from_crumbs(&ancestors(conn, id)?);
+    let entry = get_entry(conn, id)?.with_path(&base);
     if entry.kind != EntryKind::Directory {
         return Ok(TreeNode { entry, children: vec![], others: None });
     }
@@ -448,11 +503,14 @@ pub fn tree(conn: &Connection, id: i64, depth: u32, top_limit: u64, nested_limit
         if child.size == 0 {
             continue;
         }
+        let child_path = base.join(&child.name);
+        let child = child.with_path(&child_path);
         let node = if depth >= 2 && child.kind == EntryKind::Directory && child.child_count > 0 {
             let mut grand = Vec::new();
             for g in largest_children(conn, child.id, nested_limit)? {
                 if g.size > 0 {
-                    grand.push(TreeNode { entry: g, children: vec![], others: None });
+                    let gp = child_path.join(&g.name);
+                    grand.push(TreeNode { entry: g.with_path(&gp), children: vec![], others: None });
                 }
             }
             let others = others_for(&child, &grand);
@@ -466,8 +524,24 @@ pub fn tree(conn: &Connection, id: i64, depth: u32, top_limit: u64, nested_limit
     Ok(TreeNode { entry, children, others })
 }
 
+/// SQL condition (starting with " AND") restricting rows to a file-type category.
+/// Extensions are compile-time constants, so inlining them is safe.
+pub(crate) fn category_clause(cat: Category) -> String {
+    if cat == Category::Folder {
+        return " AND kind = 1".into();
+    }
+    let exts = cat.extensions();
+    if exts.is_empty() {
+        let all: Vec<String> = Category::FILE_CATEGORIES.iter().flat_map(|c| c.extensions().iter()).map(|e| format!("'{e}'")).collect();
+        format!(" AND kind = 0 AND (extension IS NULL OR extension NOT IN ({}))", all.join(","))
+    } else {
+        let list: Vec<String> = exts.iter().map(|e| format!("'{e}'")).collect();
+        format!(" AND kind = 0 AND extension IN ({})", list.join(","))
+    }
+}
+
 /// Escape `%`, `_` and `\` for a LIKE pattern using `\` as the escape character.
-fn like_escape(s: &str) -> String {
+pub(crate) fn like_escape(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 2);
     for c in s.chars() {
         if matches!(c, '%' | '_' | '\\') {
@@ -512,27 +586,7 @@ pub fn search(
         KindFilter::Folders => sql.push_str(" AND kind = 1"),
     }
     if let Some(cat) = category {
-        if cat == Category::Folder {
-            sql.push_str(" AND kind = 1");
-        } else {
-            let exts = cat.extensions();
-            if exts.is_empty() {
-                // "Other": files whose extension is not in any known category.
-                let all: Vec<String> = Category::FILE_CATEGORIES
-                    .iter()
-                    .flat_map(|c| c.extensions().iter())
-                    .map(|e| format!("'{e}'"))
-                    .collect();
-                sql.push_str(&format!(
-                    " AND kind = 0 AND (extension IS NULL OR extension NOT IN ({}))",
-                    all.join(",")
-                ));
-            } else {
-                // Extensions are compile-time constants (no user input), so inlining is safe.
-                let list: Vec<String> = exts.iter().map(|e| format!("'{e}'")).collect();
-                sql.push_str(&format!(" AND kind = 0 AND extension IN ({})", list.join(",")));
-            }
-        }
+        sql.push_str(&category_clause(cat));
     }
     sql.push_str(" ORDER BY size DESC LIMIT ?5");
 
@@ -546,8 +600,9 @@ pub fn search(
     let mut hits = Vec::with_capacity(entries.len());
     for entry in entries {
         let crumbs = ancestors(conn, entry.id)?;
-        let path = path_from_crumbs(&crumbs).to_string_lossy().into_owned();
-        hits.push(SearchHit { entry, path });
+        let path_buf = path_from_crumbs(&crumbs);
+        let path = path_buf.to_string_lossy().into_owned();
+        hits.push(SearchHit { entry: entry.with_path(&path_buf), path });
     }
     Ok(SearchResult { hits, truncated })
 }

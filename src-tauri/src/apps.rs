@@ -1,0 +1,260 @@
+//! Installed desktop applications, read from the Uninstall registry keys that
+//! Windows' own "Installed apps" list uses. Read-only.
+
+use serde::Serialize;
+
+use crate::safety::SafetyLevel;
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppSafety {
+    pub level: SafetyLevel,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstalledApp {
+    pub id: String,
+    pub name: String,
+    pub publisher: Option<String>,
+    pub version: Option<String>,
+    /// Unix ms of the install date (registry InstallDate, else the key's last-write time).
+    pub installed_ms: Option<i64>,
+    pub installed_from_key_time: bool,
+    /// Registry EstimatedSize, in bytes.
+    pub estimated_size: Option<u64>,
+    /// Size of the install folder in the latest scan that covers it, in bytes.
+    pub measured_size: Option<u64>,
+    pub measured_entry_id: Option<i64>,
+    pub measured_scan_id: Option<i64>,
+    pub install_location: Option<String>,
+    pub uninstall_command: Option<String>,
+    pub modify_available: bool,
+    pub windows_installer: bool,
+    pub scope: String,
+    pub architecture: String,
+    pub registry_key: String,
+    pub display_icon: Option<String>,
+    pub help_link: Option<String>,
+    pub about_url: Option<String>,
+    pub comments: Option<String>,
+    /// Why Windows hides it from "Installed apps" (system component, update), if it does.
+    pub hidden_reason: Option<String>,
+    pub safety: AppSafety,
+}
+
+const RUNTIME_PATTERNS: [&str; 14] = [
+    "visual c++",
+    "redistributable",
+    ".net runtime",
+    ".net desktop runtime",
+    "windows desktop runtime",
+    "asp.net core",
+    "microsoft .net",
+    "directx",
+    "java(tm)",
+    "java se",
+    "windows software development kit",
+    "windows sdk",
+    "webview2",
+    "vcredist",
+];
+const HARDWARE_PUBLISHERS: [&str; 11] = [
+    "nvidia",
+    "advanced micro devices",
+    "amd",
+    "intel",
+    "realtek",
+    "synaptics",
+    "elan",
+    "qualcomm",
+    "mediatek",
+    "broadcom",
+    "dolby",
+];
+const HARDWARE_WORDS: [&str; 7] = ["driver", "chipset", "graphics", "audio", "bluetooth", "wireless", "management engine"];
+const SECURITY_WORDS: [&str; 16] = [
+    "avast",
+    "avg ",
+    "avira",
+    "bitdefender",
+    "eset",
+    "kaspersky",
+    "mcafee",
+    "norton",
+    "malwarebytes",
+    "sophos",
+    "trend micro",
+    "webroot",
+    "f-secure",
+    "antivirus",
+    "internet security",
+    "endpoint protection",
+];
+
+pub fn classify(name: &str, publisher: Option<&str>, system_component: bool, no_remove: bool, has_uninstaller: bool) -> AppSafety {
+    let n = name.to_lowercase();
+    let p = publisher.unwrap_or("").to_lowercase();
+    let s = |level, reason: &str| AppSafety { level, reason: reason.to_string() };
+    if system_component {
+        return s(SafetyLevel::Protected, "Windows marks this as a system component. It is normally hidden from the installed apps list.");
+    }
+    if no_remove {
+        return s(SafetyLevel::Protected, "Windows marks this app as non-removable.");
+    }
+    if n == "microsoft edge" || n.starts_with("microsoft edge webview2") || n == "microsoft edge update" {
+        return s(SafetyLevel::Protected, "Part of Windows. Many apps, including WinBS, need it to run.");
+    }
+    if SECURITY_WORDS.iter().any(|w| n.contains(w) || p.contains(w.trim())) {
+        return s(SafetyLevel::Review, "Security software. Make sure other protection is active before removing it.");
+    }
+    if RUNTIME_PATTERNS.iter().any(|w| n.contains(w)) {
+        return s(SafetyLevel::Review, "Shared runtime or component. Other programs may need it, even if you never open it.");
+    }
+    if HARDWARE_PUBLISHERS.iter().any(|w| p.starts_with(w)) && HARDWARE_WORDS.iter().any(|w| n.contains(w)) {
+        return s(SafetyLevel::Review, "Hardware driver or utility. Removing it can disable device features.");
+    }
+    if !has_uninstaller {
+        return s(SafetyLevel::Review, "No uninstaller is registered, so it cannot be removed cleanly.");
+    }
+    s(SafetyLevel::Safe, "A standard app with its own uninstaller. WinBS found no sign that Windows depends on it.")
+}
+
+/// Parse a registry InstallDate (YYYYMMDD) to Unix ms at local midnight-ish (UTC).
+pub fn parse_install_date(s: &str) -> Option<i64> {
+    let s = s.trim();
+    if s.len() != 8 || !s.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let y: i64 = s[0..4].parse().ok()?;
+    let m: i64 = s[4..6].parse().ok()?;
+    let d: i64 = s[6..8].parse().ok()?;
+    if !(1980..=2200).contains(&y) || !(1..=12).contains(&m) || !(1..=31).contains(&d) {
+        return None;
+    }
+    // Days from civil (Howard Hinnant's algorithm).
+    let (y2, m2) = if m <= 2 { (y - 1, m + 9) } else { (y, m - 3) };
+    let era = y2.div_euclid(400);
+    let yoe = y2 - era * 400;
+    let doy = (153 * m2 + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    Some(days * 86_400_000)
+}
+
+#[cfg(windows)]
+pub fn list() -> Vec<InstalledApp> {
+    use crate::winreg::{Hive, Key, View};
+
+    const UNINSTALL: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall";
+    let sources = [
+        (Hive::LocalMachine, View::Native, "allUsers", "x64"),
+        (Hive::LocalMachine, View::Wow64_32, "allUsers", "x86"),
+        (Hive::CurrentUser, View::Native, "currentUser", "unknown"),
+    ];
+    let mut apps: Vec<InstalledApp> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for (hive, view, scope, arch) in sources {
+        let Some(root) = Key::open(hive, UNINSTALL, view) else { continue };
+        for key_name in root.subkey_names() {
+            let Some(k) = root.subkey(&key_name, view) else { continue };
+            let Some(name) = k.string("DisplayName") else { continue };
+            let publisher = k.string("Publisher");
+            let version = k.string("DisplayVersion");
+            let dedupe = format!("{}|{}|{}", name.to_lowercase(), version.as_deref().unwrap_or(""), publisher.as_deref().unwrap_or(""));
+            if !seen.insert(dedupe) {
+                continue;
+            }
+            let system_component = k.dword("SystemComponent") == Some(1);
+            let no_remove = k.dword("NoRemove") == Some(1);
+            let uninstall = k.string("UninstallString");
+            let release_type = k.string("ReleaseType").unwrap_or_default();
+            let parent = k.string("ParentKeyName");
+            let hidden_reason = if system_component {
+                Some("System component".to_string())
+            } else if parent.is_some() || matches!(release_type.as_str(), "Security Update" | "Update Rollup" | "Hotfix") {
+                Some("Update for another product".to_string())
+            } else {
+                None
+            };
+            let (installed_ms, from_key) = match k.string("InstallDate").as_deref().and_then(parse_install_date) {
+                Some(ms) => (Some(ms), false),
+                None => (k.last_write_ms(), true),
+            };
+            let install_location = k.string("InstallLocation").map(|s| s.trim_matches('"').trim_end_matches('\\').to_string());
+            let safety = classify(&name, publisher.as_deref(), system_component, no_remove, uninstall.is_some());
+            apps.push(InstalledApp {
+                id: format!("{}|{}|{}", hive.short_name(), if view == View::Native { "64" } else { "32" }, key_name),
+                name,
+                publisher,
+                version,
+                installed_ms,
+                installed_from_key_time: from_key,
+                estimated_size: k.dword("EstimatedSize").filter(|&kb| kb > 0).map(|kb| kb as u64 * 1024),
+                measured_size: None,
+                measured_entry_id: None,
+                measured_scan_id: None,
+                install_location: install_location.filter(|s| !s.is_empty()),
+                uninstall_command: uninstall,
+                modify_available: k.dword("NoModify") != Some(1) && k.string("ModifyPath").is_some(),
+                windows_installer: k.dword("WindowsInstaller") == Some(1),
+                scope: scope.to_string(),
+                architecture: arch.to_string(),
+                registry_key: format!(
+                    "{}\\{}{}\\{}",
+                    hive.short_name(),
+                    if view == View::Wow64_32 { r"SOFTWARE\WOW6432Node" } else { "SOFTWARE" },
+                    &UNINSTALL["SOFTWARE".len()..],
+                    key_name
+                ),
+                display_icon: k.string("DisplayIcon"),
+                help_link: k.string("HelpLink"),
+                about_url: k.string("URLInfoAbout"),
+                comments: k.string("Comments"),
+                hidden_reason,
+                safety,
+            });
+        }
+    }
+    apps.sort_by_key(|a| a.name.to_lowercase());
+    apps
+}
+
+#[cfg(not(windows))]
+pub fn list() -> Vec<InstalledApp> {
+    Vec::new()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn install_dates_parse() {
+        assert_eq!(parse_install_date("19800101"), Some(315_532_800_000));
+        assert_eq!(parse_install_date("19700101"), None); // outside the plausible range
+        assert_eq!(parse_install_date("20240229"), Some(1_709_164_800_000));
+        assert_eq!(parse_install_date("2024-02-29"), None);
+        assert_eq!(parse_install_date("20241399"), None);
+    }
+
+    #[test]
+    fn app_rules() {
+        assert_eq!(classify("Microsoft Visual C++ 2015-2022 Redistributable (x64)", Some("Microsoft Corporation"), false, false, true).level, SafetyLevel::Review);
+        assert_eq!(classify("NVIDIA Graphics Driver 560.94", Some("NVIDIA Corporation"), false, false, true).level, SafetyLevel::Review);
+        assert_eq!(classify("Malwarebytes version 5", Some("Malwarebytes"), false, false, true).level, SafetyLevel::Review);
+        assert_eq!(classify("Microsoft Edge WebView2 Runtime", Some("Microsoft Corporation"), false, false, true).level, SafetyLevel::Protected);
+        assert_eq!(classify("Some Tool", None, true, false, true).level, SafetyLevel::Protected);
+        assert_eq!(classify("7-Zip 24.08 (x64)", Some("Igor Pavlov"), false, false, true).level, SafetyLevel::Safe);
+        assert_eq!(classify("Orphan", None, false, false, false).level, SafetyLevel::Review);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn lists_apps_on_this_machine() {
+        let apps = list();
+        assert!(!apps.is_empty());
+        assert!(apps.iter().all(|a| !a.name.is_empty()));
+    }
+}

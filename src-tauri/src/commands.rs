@@ -23,11 +23,36 @@ pub struct ActiveScan {
 
 pub struct AppState {
     pub db_path: PathBuf,
+    pub log_dir: Option<PathBuf>,
     pub elevated: bool,
     pub active: Arc<Mutex<Option<ActiveScan>>>,
+    /// Last junk measurement, shared by the Drives and Junk Cleaner tabs.
+    pub junk: Mutex<Option<crate::junk::JunkReport>>,
+    pub junk_busy: AtomicBool,
+    pub verify_busy: AtomicBool,
+    pub verify_cancel: Arc<AtomicBool>,
 }
 
-async fn blocking<T, F>(f: F) -> AppResult<T>
+impl AppState {
+    pub fn new(db_path: PathBuf, log_dir: Option<PathBuf>, elevated: bool) -> Self {
+        AppState {
+            db_path,
+            log_dir,
+            elevated,
+            active: Arc::new(Mutex::new(None)),
+            junk: Mutex::new(None),
+            junk_busy: AtomicBool::new(false),
+            verify_busy: AtomicBool::new(false),
+            verify_cancel: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    pub fn scan_running(&self) -> bool {
+        self.active.lock().map(|a| a.is_some()).unwrap_or(true)
+    }
+}
+
+pub(crate) async fn blocking<T, F>(f: F) -> AppResult<T>
 where
     T: Send + 'static,
     F: FnOnce() -> AppResult<T> + Send + 'static,
@@ -66,7 +91,12 @@ pub async fn get_scan(state: State<'_, AppState>, scan_id: i64) -> AppResult<Sca
 /// Start scanning `path` (a drive root or a folder). Progress and the final summary are
 /// streamed through `on_event`. Returns the new scan id immediately.
 #[tauri::command]
-pub async fn start_scan(state: State<'_, AppState>, path: String, on_event: Channel<ScanEvent>) -> AppResult<i64> {
+pub async fn start_scan(
+    state: State<'_, AppState>,
+    path: String,
+    threads: Option<u32>,
+    on_event: Channel<ScanEvent>,
+) -> AppResult<i64> {
     let root = blocking(move || scan::normalize_root(&path)).await?;
 
     let cancel = Arc::new(AtomicBool::new(false));
@@ -89,7 +119,11 @@ pub async fn start_scan(state: State<'_, AppState>, path: String, on_event: Chan
         .spawn(move || {
             let progress_channel = on_event.clone();
             let latest_for_cb = latest.clone();
-            let result = scan::run(&db_path, prepared, cancel, scan::RunOptions::default(), move |p| {
+            let mut opts = scan::RunOptions::default();
+            if let Some(t) = threads {
+                opts.threads = t.clamp(1, 16) as usize;
+            }
+            let result = scan::run(&db_path, prepared, cancel, opts, move |p| {
                 if let Ok(mut l) = latest_for_cb.lock() {
                     *l = Some(p.clone());
                 }
@@ -194,6 +228,7 @@ pub async fn get_entry_details(state: State<'_, AppState>, entry_id: i64) -> App
         let path = db::path_from_crumbs(&ancestors);
         let parent_path = (ancestors.len() > 1).then(|| db::path_from_crumbs(&ancestors[..ancestors.len() - 1]));
         let live = live_info(&path, &entry);
+        let entry = entry.with_path(&path);
         Ok(EntryDetails {
             entry,
             path: path.to_string_lossy().into_owned(),
