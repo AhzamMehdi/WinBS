@@ -1,4 +1,9 @@
-# WinBS
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/brand/winbs-lockup-dark.svg">
+    <img alt="WinBS" src="docs/brand/winbs-lockup.svg" height="64">
+  </picture>
+</h1>
 
 Filesystem intelligence and storage analysis for Windows 10/11.
 Built with Rust + Tauri 2 + React + TypeScript + d3-hierarchy.
@@ -73,6 +78,10 @@ cd src-tauri && cargo test
 
 > On machines low on memory, build with `CARGO_BUILD_JOBS=1` or `2`. Errors such as
 > `memory allocation ... failed` or `invalid metadata files` mean the build ran out of memory.
+
+The app icon and logo are drawn by `scripts/icons.py` (needs Python with Pillow and fontTools,
+and Chrome or Edge). `python scripts/icons.py` rewrites `src-tauri/icons/`, the About dialog
+icons in `public/` and the logo lockups in `docs/brand/`.
 
 Opt-in real-world scan check (read-only):
 

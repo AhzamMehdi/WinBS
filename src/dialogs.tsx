@@ -255,7 +255,13 @@ function AboutDialog() {
       }
     >
       <div className="flex gap-[11px]">
-        <img src="/icon.png" width={48} height={48} alt="" />
+        <img
+          src="/icon-48.png"
+          srcSet="/icon-48.png 1x, /icon-60.png 1.25x, /icon-72.png 1.5x, /icon-96.png 2x"
+          width={48}
+          height={48}
+          alt=""
+        />
         <div>
           <div className="text-[14px] font-semibold">WinBS</div>
           <div>Version {d?.version ?? ""}</div>
