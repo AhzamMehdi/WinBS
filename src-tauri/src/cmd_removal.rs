@@ -1,16 +1,23 @@
-//! Commands for safe removal: the only commands that change the user's files. They take
-//! entry ids from a saved scan; `removal` re-plans and re-checks everything itself.
+//! The only commands that change anything on the PC:
+//! - safe removal of items from a saved scan (`removal` re-plans and re-checks everything
+//!   from entry ids);
+//! - junk cleaning of the categories the Junk Cleaner measures (`clean` derives the
+//!   locations itself from category ids);
+//! - turning a startup app on or off (`startup::set_enabled`, one `StartupApproved` value).
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use tauri::ipc::Channel;
 use tauri::{State, WebviewWindow};
 
+use crate::clean::{self, CleanProgress, CleanReport};
 use crate::commands::{AppState, blocking};
 use crate::db;
 use crate::error::{AppError, AppResult};
 use crate::removal::{self, LogEntry, RemovalMode, RemovalPlan, RemovalReport};
 use crate::safety;
+use crate::startup::{self, StartupItem};
 
 fn ensure_idle(state: &AppState) -> AppResult<()> {
     if state.scan_running() {
@@ -80,6 +87,81 @@ pub async fn remove_entries(
         run()
     })
     .await
+}
+
+/// Permanently delete junk in the chosen categories. Sends the location being cleaned and
+/// running totals on `on_progress`; `cancel_junk_clean` stops it between files.
+#[tauri::command]
+pub async fn clean_junk(
+    state: State<'_, AppState>,
+    window: WebviewWindow,
+    category_ids: Vec<String>,
+    acknowledge_review: bool,
+    on_progress: Channel<CleanProgress>,
+) -> AppResult<CleanReport> {
+    if state.scan_running() {
+        return Err(AppError::ScanInProgress);
+    }
+    if state.junk_busy.load(Ordering::SeqCst) {
+        return Err(AppError::InvalidInput("Wait for the junk measurement to finish.".into()));
+    }
+    if state.removal_busy.swap(true, Ordering::SeqCst) {
+        return Err(AppError::InvalidInput("Another removal is still running.".into()));
+    }
+    let _busy = BusyGuard(state.removal_busy.clone());
+    state.clean_cancel.store(false, Ordering::SeqCst);
+    let cancel = state.clean_cancel.clone();
+    let db_path = state.db_path.clone();
+    let elevated = state.elevated;
+    #[cfg(windows)]
+    let owner = window.hwnd().map(|h| h.0 as isize).unwrap_or(0);
+    #[cfg(not(windows))]
+    let owner = {
+        let _ = &window;
+        0
+    };
+
+    blocking(move || {
+        let run = move || -> AppResult<CleanReport> {
+            let conn = db::open(&db_path)?;
+            let req = clean::Request { category_ids: &category_ids, acknowledge_review, elevated, cancel: &cancel, owner };
+            let report = clean::clean(
+                &req,
+                &mut |p| {
+                    let _ = on_progress.send(p);
+                },
+                &mut |r| {
+                    if let Err(e) = clean::log(&conn, r) {
+                        tracing::warn!(error = %e, path = %r.path, "could not write the removal log");
+                    }
+                },
+            )?;
+            tracing::info!(
+                locations = report.locations.len(),
+                files = report.files_removed,
+                bytes_freed = report.bytes_freed,
+                cancelled = report.cancelled,
+                "junk cleaned"
+            );
+            Ok(report)
+        };
+        #[cfg(windows)]
+        return removal::with_sta(run)?;
+        #[cfg(not(windows))]
+        run()
+    })
+    .await
+}
+
+#[tauri::command]
+pub fn cancel_junk_clean(state: State<'_, AppState>) {
+    state.clean_cancel.store(true, Ordering::SeqCst);
+}
+
+/// Turn a startup app on or off, as Task Manager does. Returns the app as Windows now reports it.
+#[tauri::command]
+pub async fn set_startup_enabled(id: String, enabled: bool, acknowledge_review: bool) -> AppResult<StartupItem> {
+    blocking(move || startup::set_enabled(&id, enabled, acknowledge_review)).await
 }
 
 struct BusyGuard(Arc<AtomicBool>);

@@ -269,7 +269,7 @@ function AboutDialog() {
           <div className="text-[14px] font-semibold">WinBS</div>
           <div>Version {d?.version ?? ""}</div>
           <div className="mt-[7px]" style={{ color: "var(--text-2)" }}>
-            Shows what is using your storage and which of it is safe to deal with. WinBS deletes only what you choose, checks each item again first, never removes Protected items, and uses the Recycle Bin unless you ask otherwise.
+            Shows what is using your storage and which of it is safe to deal with. WinBS deletes only what you choose, checks each item again first, and never removes or disables Protected items. Files you delete go to the Recycle Bin unless you ask otherwise; junk you clean is deleted permanently.
           </div>
         </div>
       </div>
@@ -370,8 +370,8 @@ function ClearHistoryDialog() {
 
 // ---------------------------------------------------------------- Delete
 
-const OUTCOME_LABEL: Record<Outcome, string> = { removed: "Removed", partial: "Partly removed", skipped: "Skipped", failed: "Failed" };
-const OUTCOME_GLYPH: Record<Outcome, { g: string; color: string }> = {
+export const OUTCOME_LABEL: Record<Outcome, string> = { removed: "Removed", partial: "Partly removed", skipped: "Skipped", failed: "Failed" };
+export const OUTCOME_GLYPH: Record<Outcome, { g: string; color: string }> = {
   removed: { g: G.completed, color: "var(--safe)" },
   partial: { g: G.warning, color: "var(--review)" },
   skipped: { g: G.info, color: "var(--text-2)" },

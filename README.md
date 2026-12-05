@@ -9,10 +9,9 @@ Filesystem intelligence and storage analysis for Windows 10/11.
 Built with Rust + Tauri 2 + React + TypeScript + d3-hierarchy.
 
 **WinBS changes nothing unless you ask.** It reads file information, the registry and the
-shell. The one thing it can change is deleting files and folders you pick from a scan,
-through the safe removal pipeline below. Clean (Junk Cleaner), Uninstall and
-Enable/Disable (Startup) are shown but not available yet; settings and startup entries are
-never changed.
+shell. It changes things in three ways, each only when you ask: deleting files and folders
+you pick from a scan (safe removal), cleaning junk (Junk Cleaner), and turning a startup
+app on or off (Startup). Uninstall is shown but not available yet.
 
 ## Interface
 
@@ -38,9 +37,9 @@ A traditional Windows desktop layout, following Microsoft's Win32 guidelines (Se
 | --- | --- | --- |
 | Drives | Capacity, free space, apps and junk at a glance | Win32 volume APIs |
 | Disk Analyzer | Tree list over a treemap, address bar, details pane, search | Scan database |
-| Junk Cleaner | Temp files, Windows/browser/app caches, thumbnails, logs, Recycle Bin | Read-only walk of known locations, `SHQueryRecycleBin` |
+| Junk Cleaner | Temp files, Windows/browser/app caches, thumbnails, logs, Recycle Bin; Clean deletes them | Walk of known locations, `SHQueryRecycleBin`, `SHEmptyRecycleBin` |
 | Installed Apps | Name, publisher, install date, size, version, safety | Uninstall registry keys (+ measured folder size from scans) |
-| Startup | Startup apps with the enabled state Task Manager uses | Run keys, Startup folders, `StartupApproved` |
+| Startup | Startup apps with the enabled state Task Manager uses; Enable/Disable | Run keys, Startup folders, `StartupApproved` |
 | Large Files | Largest files by size and type | Scan database |
 | Duplicates | Same-size candidates, verified byte for byte on request | Scan database + read-only file comparison |
 | Empty Folders | Topmost folders with no files or links anywhere inside | Scan database |
@@ -73,6 +72,37 @@ that changes files, and it re-plans every request from the scan database:
   and per-type bytes shrink, so the treemap and lists update without a rescan.
 - Every attempt and its outcome is kept in File > Removal history, which clearing scan
   history does not erase.
+
+## Junk cleaning
+
+Junk Cleaner > Clean lists every location it will empty, with its rating, before anything
+is deleted. `src-tauri/src/clean.rs` takes category ids only and works out the locations
+again from the same list the measurement uses:
+
+- **Protected** locations are never cleaned. **Review first** locations (Windows Update
+  downloads, Windows logs, developer package caches, the Recycle Bin) are cleaned only if
+  you tick "Also clean" in the dialog.
+- Only what is inside a location is deleted, never the folder itself. A location whose path
+  looks wrong (a drive root, a profile or Windows folder, or a `TEMP` variable that doesn't
+  point at a temp folder) is left alone.
+- Links and junctions are left alone and never followed. Files in use are skipped.
+  Temporary files created or changed in the last 24 hours are kept, because running apps
+  may still need them.
+- Junk is deleted permanently, not moved to the Recycle Bin, where it would still take the
+  same space. The Recycle Bin itself is emptied through Windows (`SHEmptyRecycleBin`).
+- Every location's outcome goes into File > Removal history. Saved scans are not updated;
+  rescan to see the freed space in Disk Analyzer.
+
+## Startup apps
+
+Enable and Disable on the Startup tab change the same `StartupApproved` value Task Manager
+writes (`02` enabled; `03` plus the time when disabled). The Run key, shortcut and program
+are never touched, so every change can be undone here or in Task Manager. Protected apps
+(Windows components, security software) are never disabled; Review first apps (hardware
+utilities, apps whose program is missing) need a confirmation. Apps that start for all
+users are registered under HKLM, so changing them needs File > Restart as administrator.
+RunOnce entries have no enabled state and can't be changed. `winreg::set_binary` is the
+only registry write in WinBS.
 
 ## Treemap colours
 
@@ -156,13 +186,14 @@ src-tauri/src/
   tools.rs       large files, duplicate candidates, empty folders, insights, path lookup
   dupes.rs       byte-for-byte duplicate verification (skips online-only and changed files)
   junk.rs        read-only measurement of known junk locations
+  clean.rs       junk cleaning: re-derived locations, recent/in-use/link skips, Recycle Bin
   apps.rs        installed apps from the Uninstall registry keys
-  startup.rs     startup entries, .lnk parsing, version resources
+  startup.rs     startup entries, .lnk parsing, version resources, enable/disable
   safety.rs      rule-based safety guidance
   removal.rs     safe removal: re-checks, Recycle Bin or permanent, in-place scan update, log
   launch.rs      command line: --scan from File Explorer, --after for the admin restart
   shell.rs       shell icons/type names (COM worker thread), Explorer, Properties, elevation
-  winreg.rs      minimal read-only registry wrapper
+  winreg.rs      minimal registry wrapper; its one write is set_binary (StartupApproved)
   cmd_*.rs, commands.rs   typed Tauri commands (no shell access for the UI)
 src/
   win/           Win32-style controls: menus, list view, treemap, dialogs, splitters

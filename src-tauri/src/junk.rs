@@ -1,12 +1,12 @@
 //! Measures well-known junk locations (temporary files, caches, logs, Recycle Bin).
-//! Read-only: it counts files and bytes and never removes anything.
+//! Read-only: it counts files and bytes. `clean` removes junk from the same locations.
 
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
 use crate::model::EntryKind;
-use crate::safety::{self, SafetyLevel};
+use crate::safety::{self, Safety, SafetyLevel};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -106,11 +106,13 @@ fn measure_dir(dir: &Path, filter: Option<&dyn Fn(&str) -> bool>, recursive: boo
     (t, root_ok)
 }
 
-struct Spec {
-    label: String,
-    path: PathBuf,
-    filter: Option<fn(&str) -> bool>,
-    recursive: bool,
+/// One junk location: a folder, optionally limited to top-level files whose lowercase
+/// name passes `filter`.
+pub(crate) struct Spec {
+    pub label: String,
+    pub path: PathBuf,
+    pub filter: Option<fn(&str) -> bool>,
+    pub recursive: bool,
 }
 
 fn spec(label: impl Into<String>, path: PathBuf) -> Spec {
@@ -237,7 +239,7 @@ fn category_specs(id: &str) -> Vec<Spec> {
     v
 }
 
-const CATEGORIES: [(&str, &str, &str); 7] = [
+pub(crate) const CATEGORIES: [(&str, &str, &str); 7] = [
     ("temp", "Temporary files", "Files apps create for short-term use and normally leave behind."),
     ("windowsCache", "Windows cache", "Windows Update downloads and the Delivery Optimization cache."),
     ("browserCache", "Browser cache", "Copies of web pages and scripts kept by Chrome, Edge, Brave, Vivaldi and Firefox."),
@@ -255,27 +257,41 @@ fn level_rank(l: SafetyLevel) -> u8 {
     }
 }
 
+/// The folder locations of a category that exist on this PC, each rated by the safety
+/// rules. Measuring and cleaning both use this list. Empty for the Recycle Bin.
+pub(crate) fn locations(id: &str) -> Vec<(Spec, Safety)> {
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for s in category_specs(id) {
+        if !seen.insert(safety::norm(&s.path.to_string_lossy())) {
+            continue;
+        }
+        if !s.path.exists() {
+            continue; // not present on this PC: don't list it
+        }
+        // A filtered location is judged by the files it measures, not the folder holding them.
+        let sf = if s.filter.is_some() {
+            safety::classify(&s.path.join("thumbcache_0.db").to_string_lossy(), EntryKind::File, 0)
+        } else {
+            safety::classify(&s.path.to_string_lossy(), EntryKind::Directory, 0)
+        };
+        out.push((s, sf));
+    }
+    out
+}
+
+/// How the Recycle Bin is rated.
+pub(crate) fn recycle_bin_safety() -> Safety {
+    safety::classify(r"C:\$Recycle.Bin", EntryKind::Directory, 0)
+}
+
 fn measure_category(id: &'static str, name: &'static str, description: &'static str) -> JunkCategory {
     if id == "recycleBin" {
         return recycle_bin(name, description);
     }
     let mut locations: Vec<JunkLocation> = Vec::new();
-    let mut seen = std::collections::HashSet::new();
-    for s in category_specs(id) {
-        let key = safety::norm(&s.path.to_string_lossy());
-        if !seen.insert(key) {
-            continue;
-        }
+    for (s, sf) in self::locations(id) {
         let path = s.path.to_string_lossy().into_owned();
-        // A filtered location is judged by the files it measures, not the folder holding them.
-        let sf = if s.filter.is_some() {
-            safety::classify(&s.path.join("thumbcache_0.db").to_string_lossy(), EntryKind::File, 0)
-        } else {
-            safety::classify(&path, EntryKind::Directory, 0)
-        };
-        if !s.path.exists() {
-            continue; // not present on this PC: don't list it
-        }
         let filter = s.filter.map(|f| f as fn(&str) -> bool);
         let (t, root_ok) = measure_dir(&s.path, filter.as_ref().map(|f| f as &dyn Fn(&str) -> bool), s.recursive);
         let status = if !root_ok {
@@ -316,7 +332,7 @@ fn measure_category(id: &'static str, name: &'static str, description: &'static 
 
 fn recycle_bin(name: &'static str, description: &'static str) -> JunkCategory {
     let (items, bytes, ok) = query_recycle_bin();
-    let sf = safety::classify(r"C:\$Recycle.Bin", EntryKind::Directory, 0);
+    let sf = recycle_bin_safety();
     JunkCategory {
         id: "recycleBin",
         name,
@@ -337,8 +353,9 @@ fn recycle_bin(name: &'static str, description: &'static str) -> JunkCategory {
     }
 }
 
+/// Items and bytes in the Recycle Bin on every drive, and whether Windows answered.
 #[cfg(windows)]
-fn query_recycle_bin() -> (u64, u64, bool) {
+pub(crate) fn query_recycle_bin() -> (u64, u64, bool) {
     use windows_sys::Win32::UI::Shell::{SHQUERYRBINFO, SHQueryRecycleBinW};
     let mut info = SHQUERYRBINFO { cbSize: std::mem::size_of::<SHQUERYRBINFO>() as u32, i64Size: 0, i64NumItems: 0 };
     // SAFETY: null root queries every drive's Recycle Bin.
@@ -350,7 +367,7 @@ fn query_recycle_bin() -> (u64, u64, bool) {
 }
 
 #[cfg(not(windows))]
-fn query_recycle_bin() -> (u64, u64, bool) {
+pub(crate) fn query_recycle_bin() -> (u64, u64, bool) {
     (0, 0, false)
 }
 

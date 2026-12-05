@@ -1,11 +1,14 @@
 // Typed wrappers around the Rust commands. All filesystem, registry and shell access
-// happens in Rust. The UI asks for data and read-only shell actions; the only changes to
-// files go through planRemoval / removeEntries, which re-check everything in Rust.
+// happens in Rust. The UI asks for data and read-only shell actions; the only changes go
+// through removeEntries, cleanJunk and setStartupEnabled, which re-check everything in Rust
+// from ids (entry ids, junk category ids, startup app ids), never from paths.
 
 import { Channel, invoke } from "@tauri-apps/api/core";
 import type {
   AppError,
   Category,
+  CleanProgress,
+  CleanReport,
   ChildrenPage,
   DriveInfo,
   DuplicateCandidates,
@@ -103,4 +106,14 @@ export const api = {
   removeEntries: (entryIds: number[], mode: RemovalMode, acknowledgeReview: boolean) =>
     invoke<RemovalReport>("remove_entries", { entryIds, mode, acknowledgeReview }),
   removalLog: (limit = 500) => invoke<RemovalLogEntry[]>("get_removal_log", { limit }),
+
+  // Junk cleaning and startup apps
+  cleanJunk: (categoryIds: string[], acknowledgeReview: boolean, onProgress: (p: CleanProgress) => void) => {
+    const channel = new Channel<CleanProgress>();
+    channel.onmessage = onProgress;
+    return invoke<CleanReport>("clean_junk", { categoryIds, acknowledgeReview, onProgress: channel });
+  },
+  cancelJunkClean: () => invoke<void>("cancel_junk_clean"),
+  setStartupEnabled: (id: string, enabled: boolean, acknowledgeReview: boolean) =>
+    invoke<StartupItem>("set_startup_enabled", { id, enabled, acknowledgeReview }),
 };

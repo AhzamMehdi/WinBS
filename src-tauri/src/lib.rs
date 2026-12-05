@@ -1,5 +1,6 @@
 mod apps;
 mod categories;
+mod clean;
 mod cmd_removal;
 mod cmd_system;
 mod cmd_tools;
@@ -115,6 +116,9 @@ pub fn run() {
             cmd_removal::plan_removal,
             cmd_removal::remove_entries,
             cmd_removal::get_removal_log,
+            cmd_removal::clean_junk,
+            cmd_removal::cancel_junk_clean,
+            cmd_removal::set_startup_enabled,
         ])
         .run(tauri::generate_context!())
         .expect("error while running WinBS");

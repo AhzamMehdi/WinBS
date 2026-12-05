@@ -282,6 +282,20 @@ async function loadInto<K extends "apps" | "startup" | "junk">(key: K, fn: () =>
 
 export const loadApps = () => loadInto("apps", api.installedApps);
 export const loadStartup = () => loadInto("startup", api.startupItems);
+
+/** Turn a startup app on or off. Returns false (and shows why) if Windows or WinBS refused. */
+export async function setStartupEnabled(item: StartupItem, enabled: boolean, acknowledgeReview = false) {
+  try {
+    const updated = await api.setStartupEnabled(item.id, enabled, acknowledgeReview);
+    const data = state.startup.data?.map((i) => (i.id === updated.id ? updated : i)) ?? null;
+    setState({ startup: { ...state.startup, data } });
+    notify("info", enabled ? `${updated.name} will start with Windows.` : `${updated.name} won't start with Windows anymore. You can enable it again here or in Task Manager.`);
+    return true;
+  } catch (e) {
+    notify("error", errorMessage(e));
+    return false;
+  }
+}
 export function measureJunk() {
   if (state.junk.loading) return Promise.resolve();
   return loadInto("junk", api.measureJunk);

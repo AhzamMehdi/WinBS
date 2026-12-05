@@ -244,6 +244,32 @@ export interface JunkReport {
   elapsedMs: number;
 }
 
+// Junk cleaning (src-tauri/src/clean.rs).
+
+export interface CleanedLocation {
+  categoryId: string;
+  label: string;
+  /** Empty for the Recycle Bin. */
+  path: string;
+  outcome: Outcome;
+  filesRemoved: number;
+  bytesFreed: number;
+  message: string | null;
+}
+
+export interface CleanReport {
+  locations: CleanedLocation[];
+  filesRemoved: number;
+  bytesFreed: number;
+  cancelled: boolean;
+}
+
+export interface CleanProgress {
+  label: string;
+  filesRemoved: number;
+  bytesFreed: number;
+}
+
 export interface DuplicateGroup {
   size: number;
   sameName: boolean;

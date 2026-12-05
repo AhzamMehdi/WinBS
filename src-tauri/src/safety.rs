@@ -2,8 +2,9 @@
 //!
 //! This is guidance, not a guarantee. Rules match known Windows locations only; names
 //! containing words like "temp" or "cache" are never trusted on their own. Anything not
-//! matched defaults to "review". `removal` refuses Protected items outright and removes
-//! Review items only after the user confirms; Safe never means "removed automatically".
+//! matched defaults to "review". `removal` and `clean` refuse Protected items outright and
+//! remove Review items only after the user confirms; Safe never means "removed
+//! automatically". Startup apps follow the same rule for disabling (`startup::set_enabled`).
 
 use std::sync::OnceLock;
 
@@ -109,7 +110,7 @@ const DUMPS: Safety = Safety::new(Safe, "crash-reports", "Crash reports and memo
 const DELIVERY: Safety = Safety::new(Safe, "delivery-optimization", "Delivery Optimization cache. Windows downloads update data again if it needs it.");
 const UPDATE_DL: Safety = Safety::new(Review, "windows-update-downloads", "Windows Update downloads. Usually removable once updates finish installing; removing them during an update forces a new download.");
 const WINDOWS_LOGS: Safety = Safety::new(Review, "windows-logs", "Windows logs. Useful for troubleshooting, and some are in use while Windows runs.");
-const RECYCLE: Safety = Safety::new(Review, "recycle-bin", "Recycle Bin. Items here can still be restored. Empty it from Windows to remove them permanently.");
+const RECYCLE: Safety = Safety::new(Review, "recycle-bin", "Recycle Bin. Items here can still be restored until it is emptied; emptying it deletes them permanently.");
 const WINDOWS_OLD: Safety = Safety::new(Review, "previous-windows", "Previous Windows installation. Remove it from Settings > System > Storage > Temporary files, not by deleting the folder.");
 const PACKAGES: Safety = Safety::new(Review, "package-cache", "Developer package cache. Its tool can rebuild it, but large downloads may be needed again; prefer the tool's own clean command.");
 const MEMORY_FILES: Safety = Safety::new(Protected, "memory-files", "Used by Windows memory management. Change it in System settings; never delete it directly.");

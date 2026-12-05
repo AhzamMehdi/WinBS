@@ -1,5 +1,6 @@
 //! Commands for the read-only tools: installed apps, startup items, junk
-//! measurement, and analyses over saved scans.
+//! measurement, and analyses over saved scans. Cleaning junk and turning startup apps
+//! on or off are in `cmd_removal`.
 
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
