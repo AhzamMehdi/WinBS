@@ -8,6 +8,18 @@ never deletes, moves or changes files, settings or startup entries. Commands tha
 change something (Clean, Uninstall, Enable/Disable) are shown but disabled until a safe
 removal pipeline exists.
 
+## VORP account
+
+WinBS is part of the VORP family and opens only for a signed-in VORP account (password,
+with the 2FA step if it's on, or a one-time code by email). The session token is kept
+encrypted with Windows DPAPI in the app data folder; File > Sign out deletes it.
+
+What WinBS sends to VORP: the sign-in itself, and after each completed scan a small
+summary — app version, number of scans kept, total bytes of the latest scan of each
+location and when the last scan finished. File names, paths and scan contents never
+leave the PC. All requests are made from Rust (`src-tauri/src/vorp.rs`); the UI's CSP
+still allows IPC only. Set `WINBS_VORP_API` to point at a local VORP API for development.
+
 ## Interface
 
 A traditional Windows desktop layout, following Microsoft's Win32 guidelines (Segoe UI 9pt,
@@ -93,6 +105,7 @@ src-tauri/src/
   apps.rs        installed apps from the Uninstall registry keys
   startup.rs     startup entries, .lnk parsing, version resources
   safety.rs      rule-based safety guidance
+  vorp.rs        VORP account sign-in, DPAPI-sealed session, usage summary
   shell.rs       shell icons/type names (COM worker thread), Explorer, Properties, elevation
   winreg.rs      minimal read-only registry wrapper
   cmd_*.rs, commands.rs   typed Tauri commands (no shell access for the UI)

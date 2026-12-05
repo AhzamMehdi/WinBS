@@ -4,7 +4,7 @@
 import { useSyncExternalStore } from "react";
 import { api, errorMessage } from "./api";
 import { setDecimalUnits } from "./format";
-import type { DriveInfo, InstalledApp, JunkReport, ScanEvent, ScanProgress, ScanSummary, StartupItem, SystemInfo } from "./types";
+import type { DriveInfo, InstalledApp, JunkReport, ScanEvent, ScanProgress, ScanSummary, StartupItem, SystemInfo, VorpUser } from "./types";
 import type { MenuItem } from "../win/Menu";
 
 export type TabId = "drives" | "analyzer" | "junk" | "apps" | "startup" | "large" | "duplicates" | "empty" | "insights";
@@ -76,7 +76,11 @@ export interface Loadable<T> {
   error: string | null;
 }
 
+/** VORP sign-in. WinBS opens only for a signed-in VORP account. */
+export type Account = { status: "checking" } | { status: "signedOut" } | { status: "signedIn"; user: VorpUser };
+
 export interface AppState {
+  account: Account;
   tab: TabId;
   settings: Settings;
   effectiveTheme: "light" | "dark";
@@ -109,6 +113,7 @@ const initialSettings = loadSettings();
 setDecimalUnits(initialSettings.decimalUnits);
 
 let state: AppState = {
+  account: { status: "checking" },
   tab: initialSettings.startTab === "last" ? initialSettings.lastTab : initialSettings.startTab,
   settings: initialSettings,
   effectiveTheme: "light",
@@ -258,6 +263,41 @@ export function measureJunk() {
   return loadInto("junk", api.measureJunk);
 }
 
+// ---------------------------------------------------------------- VORP account
+
+/** Restore the saved VORP session, then start the app if there is one. */
+export async function checkAccount() {
+  applyTheme();
+  await applyAccent();
+  const user = await api.vorpSession().catch(() => null);
+  if (user) await signedIn(user);
+  else setState({ account: { status: "signedOut" } });
+}
+
+let started = false;
+
+export async function signedIn(user: VorpUser) {
+  setState({ account: { status: "signedIn", user } });
+  void api.vorpReportUsage().catch(() => undefined);
+  if (!started) {
+    started = true;
+    await initApp();
+  }
+}
+
+export async function signOut() {
+  if (state.runningScanId != null) {
+    notify("info", "Stop the scan before signing out.");
+    return;
+  }
+  try {
+    await api.vorpSignOut();
+    setState({ account: { status: "signedOut" }, dialog: null, notice: null, selection: null });
+  } catch (e) {
+    notify("error", errorMessage(e));
+  }
+}
+
 export async function initApp() {
   applyTheme();
   await applyAccent();
@@ -336,6 +376,7 @@ async function scanFinished(summary: ScanSummary) {
   setState({ scanId: summary.status === "failed" ? state.scanId : summary.id, dataVersion: state.dataVersion + 1 });
   // Installed-app sizes come from scans, so refresh them.
   void loadApps();
+  if (summary.status === "completed") void api.vorpReportUsage().catch(() => undefined);
   const [next, ...rest] = state.queue;
   if (next && summary.status !== "cancelled") {
     setState({ queue: rest });

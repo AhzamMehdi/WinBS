@@ -21,6 +21,10 @@ pub enum AppError {
 
     #[error("Internal error: {0}")]
     Internal(String),
+
+    /// A VORP account request failed; the message is safe to show as is.
+    #[error("{0}")]
+    Vorp(String),
 }
 
 impl AppError {
@@ -32,6 +36,7 @@ impl AppError {
             AppError::NotFound(_) => "not_found",
             AppError::ScanInProgress => "scan_in_progress",
             AppError::Internal(_) => "internal",
+            AppError::Vorp(_) => "vorp",
         }
     }
 }

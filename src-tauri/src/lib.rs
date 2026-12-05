@@ -14,6 +14,7 @@ mod scan;
 mod shell;
 mod startup;
 mod tools;
+mod vorp;
 #[cfg(windows)]
 mod winreg;
 
@@ -52,11 +53,20 @@ pub fn run() {
             let elevated = platform::is_elevated();
             tracing::info!(db = %db_path.display(), elevated, version = env!("CARGO_PKG_VERSION"), "WinBS started");
             app.manage(commands::AppState::new(db_path, log_dir, elevated));
+            app.manage(vorp::VorpState::load(data_dir.join("vorp-session.bin")));
             cmd_system::show_window_fallback(app.handle());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             commands::get_system_info,
+            vorp::vorp_session,
+            vorp::vorp_sign_in,
+            vorp::vorp_verify_2fa,
+            vorp::vorp_request_code,
+            vorp::vorp_verify_code,
+            vorp::vorp_sign_out,
+            vorp::vorp_report_usage,
+            vorp::vorp_open_site,
             commands::list_drives,
             commands::list_scans,
             commands::get_scan,

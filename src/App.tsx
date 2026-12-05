@@ -6,9 +6,9 @@ import { api, errorMessage } from "./lib/api";
 import { formatBytes, formatCount } from "./lib/format";
 import {
   TABS,
+  checkAccount,
   copyText,
   getState,
-  initApp,
   loadApps,
   loadStartup,
   measureJunk,
@@ -16,6 +16,7 @@ import {
   restartAsAdmin,
   scanAllDrives,
   setState,
+  signOut,
   setTab,
   startScan,
   stopScan,
@@ -24,6 +25,7 @@ import {
   type TabId,
 } from "./lib/store";
 import { DialogHost } from "./dialogs";
+import { SignInWindow } from "./SignIn";
 import { AnalyzerTab } from "./tabs/AnalyzerTab";
 import { AppsTab } from "./tabs/AppsTab";
 import { DrivesTab } from "./tabs/DrivesTab";
@@ -75,6 +77,8 @@ function useMenus(): TopMenu[] {
   const scan = useApp((s) => s.scans.find((x) => x.id === s.scanId) ?? null);
   // Rebuilt when drives change so the Scan submenu is current.
   const drives = useApp((s) => s.drives);
+  const account = useApp((s) => s.account);
+  const username = account.status === "signedIn" ? account.user.username : null;
 
   return useMemo<TopMenu[]>(() => {
     const view: MenuItem[] = [
@@ -108,6 +112,8 @@ function useMenus(): TopMenu[] {
         items: [
           { label: "Restart as &administrator", disabled: elevated || running, title: elevated ? "Already running as administrator" : "Stop the scan first", onClick: () => void restartAsAdmin() },
           { label: "&Clear scan history…", disabled: running, onClick: () => setState({ dialog: "clearHistory" }) },
+          { separator: true },
+          { label: username ? `Sign &out (${username})` : "Sign &out", disabled: running, title: running ? "Stop the scan first" : undefined, onClick: () => void signOut() },
           { separator: true },
           { label: "E&xit", shortcut: "Alt+F4", onClick: () => void api.quit() },
         ],
@@ -154,7 +160,7 @@ function useMenus(): TopMenu[] {
         ],
       },
     ];
-  }, [tab, settings, running, elevated, selection, scan, drives]);
+  }, [tab, settings, running, elevated, selection, scan, drives, username]);
 }
 
 function useGlobalKeys() {
@@ -229,6 +235,20 @@ function useStatusBar() {
 }
 
 export default function App() {
+  const account = useApp((s) => s.account);
+
+  useEffect(() => {
+    void checkAccount();
+    // Show the window after the first paint so it never flashes unstyled.
+    requestAnimationFrame(() => requestAnimationFrame(() => api.appReady().catch((e) => notify("error", errorMessage(e)))));
+  }, []);
+
+  if (account.status === "checking") return <div className="h-full" style={{ background: "var(--chrome)" }} />;
+  if (account.status === "signedOut") return <SignInWindow />;
+  return <MainWindow />;
+}
+
+function MainWindow() {
   const tab = useApp((s) => s.tab);
   const showStatus = useApp((s) => s.settings.showStatusBar);
   const notice = useApp((s) => s.notice);
@@ -237,12 +257,6 @@ export default function App() {
   const [toolbar, setToolbar] = useState<HTMLElement | null>(null);
   const status = useStatusBar();
   useGlobalKeys();
-
-  useEffect(() => {
-    void initApp();
-    // Show the window after the first paint so it never flashes unstyled.
-    requestAnimationFrame(() => requestAnimationFrame(() => api.appReady().catch((e) => notify("error", errorMessage(e)))));
-  }, []);
 
   return (
     <SlotContext.Provider value={{ toolbar, status: status.slot }}>

@@ -26,6 +26,8 @@ import type {
   SystemInfo,
   TreeNode,
   Verification,
+  VorpUser,
+  SignInOutcome,
 } from "./types";
 
 export function errorMessage(e: unknown): string {
@@ -34,6 +36,16 @@ export function errorMessage(e: unknown): string {
 }
 
 export const api = {
+  // VORP account (all network calls happen in Rust)
+  vorpSession: () => invoke<VorpUser | null>("vorp_session"),
+  vorpSignIn: (email: string, password: string) => invoke<SignInOutcome>("vorp_sign_in", { email, password }),
+  vorpVerify2fa: (pendingToken: string, code: string) => invoke<SignInOutcome>("vorp_verify_2fa", { pendingToken, code }),
+  vorpRequestCode: (email: string) => invoke<void>("vorp_request_code", { email }),
+  vorpVerifyCode: (email: string, code: string) => invoke<SignInOutcome>("vorp_verify_code", { email, code }),
+  vorpSignOut: () => invoke<void>("vorp_sign_out"),
+  vorpReportUsage: () => invoke<void>("vorp_report_usage"),
+  vorpOpenSite: () => invoke<void>("vorp_open_site"),
+
   // Scanning and browsing
   systemInfo: () => invoke<SystemInfo>("get_system_info"),
   listDrives: () => invoke<DriveInfo[]>("list_drives"),
