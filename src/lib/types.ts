@@ -247,6 +247,13 @@ export interface JunkCategory {
   locations: JunkLocation[];
 }
 
+export interface CleanResult {
+  files: number;
+  bytes: number;
+  /** Files left alone: in use, read-only, too recent, or not ours to delete. */
+  skipped: number;
+}
+
 export interface JunkReport {
   categories: JunkCategory[];
   measuredAtMs: number;

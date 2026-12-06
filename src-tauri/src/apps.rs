@@ -1,5 +1,5 @@
 //! Installed desktop applications, read from the Uninstall registry keys that
-//! Windows' own "Installed apps" list uses. Read-only.
+//! Windows' own "Installed apps" list uses. Uninstalling lives in actions.rs.
 
 use serde::Serialize;
 

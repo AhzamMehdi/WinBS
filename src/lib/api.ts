@@ -1,10 +1,11 @@
 // Typed wrappers around the Rust commands. All filesystem, registry and shell access
-// happens in Rust; the UI only asks for data or for read-only shell actions.
+// happens in Rust; the UI asks for data, shell actions, or a change that Rust re-checks.
 
 import { Channel, invoke } from "@tauri-apps/api/core";
 import type {
   AppError,
   Category,
+  CleanResult,
   ChildrenPage,
   DriveInfo,
   DuplicateCandidates,
@@ -85,6 +86,10 @@ export const api = {
   // Tools
   installedApps: () => invoke<InstalledApp[]>("list_installed_apps"),
   startupItems: () => invoke<StartupItem[]>("list_startup_items"),
+  setStartupEnabled: (id: string, enabled: boolean) => invoke<StartupItem>("set_startup_enabled", { id, enabled }),
+  cleanJunk: (ids: string[]) => invoke<{ result: CleanResult; report: JunkReport }>("clean_junk", { ids }),
+  recyclePaths: (paths: string[]) => invoke<number>("recycle_paths", { paths }),
+  uninstallApp: (id: string) => invoke<void>("uninstall_app", { id }),
   junkReport: () => invoke<JunkReport | null>("get_junk_report"),
   measureJunk: () => invoke<JunkReport>("measure_junk"),
   largeFiles: (scanId: number, minSize: number, category: Category | null, limit: number, includeProtected: boolean) =>

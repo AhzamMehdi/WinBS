@@ -1,3 +1,4 @@
+mod actions;
 mod apps;
 mod categories;
 mod cmd_system;
@@ -92,6 +93,10 @@ pub fn run() {
             cmd_system::get_accent_palette,
             cmd_tools::list_installed_apps,
             cmd_tools::list_startup_items,
+            cmd_tools::set_startup_enabled,
+            cmd_tools::clean_junk,
+            cmd_tools::recycle_paths,
+            cmd_tools::uninstall_app,
             cmd_tools::get_junk_report,
             cmd_tools::measure_junk,
             cmd_tools::find_large_files,

@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { api, errorMessage } from "./lib/api";
 import { SAFETY_LABELS } from "./lib/categories";
 import { formatBytes } from "./lib/format";
-import { TABS, notify, refreshScans, restartAsAdmin, setState, updateSettings, useApp, type Settings } from "./lib/store";
+import { TABS, notify, recycle, refreshScans, restartAsAdmin, setState, updateSettings, useApp, type AppState, type Settings } from "./lib/store";
 import type { RuleInfo, SystemDetails } from "./lib/types";
 import { Dialog, PropRow } from "./win/Controls";
 import { G, Glyph, SafetyIndicator } from "./win/Glyph";
@@ -15,6 +15,8 @@ const close = () => setState({ dialog: null });
 
 export function DialogHost() {
   const dialog = useApp((s) => s.dialog);
+  const confirmRecycle = useApp((s) => s.confirmRecycle);
+  if (confirmRecycle) return <RecycleDialog item={confirmRecycle} />;
   if (dialog === "options") return <OptionsDialog />;
   if (dialog === "about") return <AboutDialog />;
   if (dialog === "shortcuts") return <ShortcutsDialog />;
@@ -262,7 +264,7 @@ function AboutDialog() {
           <div className="text-[14px] font-semibold">WinBS</div>
           <div>Version {d?.version ?? ""}</div>
           <div className="mt-[7px]" style={{ color: "var(--text-2)" }}>
-            Shows what is using your storage and which of it is safe to deal with. This version only reads information; it never changes or deletes files.
+            Shows what is using your storage and which of it is safe to deal with. It only changes something when you ask, and every change is checked against its safety rules first.
           </div>
         </div>
       </div>
@@ -357,6 +359,41 @@ function ClearHistoryDialog() {
           </div>
         </div>
       </div>
+    </Dialog>
+  );
+}
+
+function RecycleDialog({ item }: { item: NonNullable<AppState["confirmRecycle"]> }) {
+  const cancel = () => setState({ confirmRecycle: null });
+  const go = () => {
+    setState({ confirmRecycle: null });
+    void recycle([item.path], item.name);
+  };
+  return (
+    <Dialog
+      title="Move to Recycle Bin"
+      onClose={cancel}
+      width={460}
+      buttons={
+        <>
+          <button type="button" className="btn default" onClick={go}>
+            Move to Recycle Bin
+          </button>
+          <button type="button" className="btn" onClick={cancel}>
+            Cancel
+          </button>
+        </>
+      }
+    >
+      <p className="m-0">
+        Move {item.folder ? "the folder" : ""} <b>{item.name}</b> ({formatBytes(item.size)}) to the Recycle Bin?
+      </p>
+      <p className="mt-[7px] mb-0 selectable break-all" style={{ color: "var(--text-2)" }}>
+        {item.path}
+      </p>
+      <p className="mt-[7px] mb-0" style={{ color: "var(--text-2)" }}>
+        You can restore it from the Recycle Bin. On drives without one, Windows asks before deleting it for good.
+      </p>
     </Dialog>
   );
 }

@@ -3,10 +3,18 @@
 Filesystem intelligence and storage analysis for Windows 10/11.
 Built with Rust + Tauri 2 + React + TypeScript + d3-hierarchy.
 
-**This version is read-only.** WinBS reads file information, the registry and the shell, but
-never deletes, moves or changes files, settings or startup entries. Commands that would
-change something (Clean, Uninstall, Enable/Disable) are shown but disabled until a safe
-removal pipeline exists.
+Scanning only ever reads. WinBS changes something only when you ask it to, and every
+change goes through the safety rules first:
+
+| Action | What it does | Undo |
+| --- | --- | --- |
+| Startup > Enable / Disable | Flips the `StartupApproved` switch, exactly like Task Manager. The Run entry or shortcut is untouched. Protected items (security software, Windows components) can't be disabled. | Enable it again |
+| Junk Cleaner > Clean | Deletes files inside the known junk locations only. Never follows links or junctions, skips files in use, read-only files, protected locations and temp files under a day old; removes emptied subfolders but never the location itself. Recycle Bin is emptied with `SHEmptyRecycleBin`. | None: it's junk |
+| Move to Recycle Bin (any file or folder from a scan) | `SHFileOperation` with undo, after a confirmation. Protected paths and whole drives are refused. Drives without a Recycle Bin get Windows' own "delete permanently?" prompt. | Restore from the Recycle Bin |
+| Installed Apps > Uninstall | Starts the app's own registered uninstaller (looked up again by id). Protected apps are refused. | Reinstall |
+
+Changes for all users (machine-wide startup entries, Windows caches) need File > Restart as
+administrator.
 
 ## VORP account
 
@@ -41,7 +49,7 @@ A traditional Windows desktop layout, following Microsoft's Win32 guidelines (Se
 | --- | --- | --- |
 | Drives | Capacity, free space, apps and junk at a glance | Win32 volume APIs |
 | Disk Analyzer | Tree list over a treemap, address bar, details pane, search | Scan database |
-| Junk Cleaner | Temp files, Windows/browser/app caches, thumbnails, logs, Recycle Bin | Read-only walk of known locations, `SHQueryRecycleBin` |
+| Junk Cleaner | Temp files, Windows/browser/app caches, thumbnails, logs, Recycle Bin; cleans them | Walk of known locations, `SHQueryRecycleBin` |
 | Installed Apps | Name, publisher, install date, size, version, safety | Uninstall registry keys (+ measured folder size from scans) |
 | Startup | Startup apps with the enabled state Task Manager uses | Run keys, Startup folders, `StartupApproved` |
 | Large Files | Largest files by size and type | Scan database |
@@ -102,13 +110,14 @@ src-tauri/src/
   db.rs          SQLite schema (versioned), streaming writer, tree/children/search queries
   tools.rs       large files, duplicate candidates, empty folders, insights, path lookup
   dupes.rs       byte-for-byte duplicate verification (skips online-only and changed files)
-  junk.rs        read-only measurement of known junk locations
+  junk.rs        measurement and cleaning of known junk locations
   apps.rs        installed apps from the Uninstall registry keys
   startup.rs     startup entries, .lnk parsing, version resources
   safety.rs      rule-based safety guidance
   vorp.rs        VORP account sign-in, DPAPI-sealed session, usage summary
   shell.rs       shell icons/type names (COM worker thread), Explorer, Properties, elevation
-  winreg.rs      minimal read-only registry wrapper
+  winreg.rs      minimal registry wrapper (one write: StartupApproved)
+  actions.rs     Move to Recycle Bin, start an app's uninstaller
   cmd_*.rs, commands.rs   typed Tauri commands (no shell access for the UI)
 src/
   win/           Win32-style controls: menus, list view, treemap, dialogs, splitters

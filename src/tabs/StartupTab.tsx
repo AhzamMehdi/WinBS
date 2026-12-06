@@ -1,8 +1,8 @@
 // Startup: apps that start with Windows, with the same enabled state Task Manager shows.
-// Read-only; enabling and disabling is not available yet.
+// Enable and Disable flip the same switch Task Manager uses, so they are fully reversible.
 
 import { useEffect, useMemo, useState } from "react";
-import { copyText, loadStartup, openContextMenu, useApp, setSelection } from "../lib/store";
+import { copyText, loadStartup, openContextMenu, setStartupEnabled, useApp, setSelection } from "../lib/store";
 import type { StartupItem } from "../lib/types";
 import { EmptyState, InfoBar, PropRow, Splitter, ToolButton, ToolSep, usePaneWidth } from "../win/Controls";
 import { G, SafetyIndicator, SafetyNote, ShellIcon } from "../win/Glyph";
@@ -74,8 +74,19 @@ export function StartupTab() {
     { key: "safety", title: "Safety", width: 110, render: (i) => <SafetyIndicator level={i.safety.level} reason={i.safety.reason} /> },
   ];
 
+  // Why an item can't be toggled, or null if it can. Protected items can be re-enabled, not disabled.
+  const blocked = (i: StartupItem | null | undefined) =>
+    !i
+      ? "Select a startup app"
+      : i.enabled == null
+        ? "Run-once entries can't be turned on or off"
+        : i.enabled && i.safety.level === "protected"
+          ? i.safety.reason
+          : null;
+  const toggle = (i: StartupItem) => void setStartupEnabled(i, i.enabled === false);
+
   const menu = (i: StartupItem) => [
-    { label: i.enabled ? "&Disable" : "&Enable", disabled: true, title: "Changing startup apps is not available in this version." },
+    { label: i.enabled === false ? "&Enable" : "&Disable", disabled: blocked(i) != null, title: blocked(i) ?? undefined, onClick: () => toggle(i) },
     { separator: true as const },
     { label: "Open file &location", disabled: !i.targetExists, onClick: () => i.targetPath && reveal(i.targetPath) },
     { label: "P&roperties", disabled: !i.targetExists, onClick: () => i.targetPath && properties(i.targetPath) },
@@ -88,8 +99,8 @@ export function StartupTab() {
   return (
     <>
       <TabToolbar>
-        <span title="Changing startup apps is not available in this version." className="inline-flex">
-          <ToolButton glyph={G.power} label={sel?.enabled === false ? "Enable" : "Disable"} disabled />
+        <span title={blocked(sel) ?? undefined} className="inline-flex">
+          <ToolButton glyph={G.power} label={sel?.enabled === false ? "Enable" : "Disable"} disabled={blocked(sel) != null} onClick={() => sel && toggle(sel)} />
         </span>
         <ToolSep />
         <ToolButton glyph={G.reveal} label="Open file location" onClick={() => sel?.targetPath && reveal(sel.targetPath)} disabled={!sel?.targetExists} />

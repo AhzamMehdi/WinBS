@@ -1,10 +1,12 @@
-// Junk Cleaner: measured junk by category with safety guidance. Read-only: the review
-// dialog shows exactly what a cleanup would include, but removal is not available yet.
+// Junk Cleaner: measured junk by category with safety guidance. The review dialog shows
+// exactly what a cleanup includes; Clean deletes it (Rust skips anything in use, read-only,
+// protected, or temp files under a day old) and measures again.
 
 import { useEffect, useMemo, useState } from "react";
 import { SAFETY_LABELS } from "../lib/categories";
 import { formatAgo, formatBytes, formatCount } from "../lib/format";
-import { copyText, measureJunk, openContextMenu, useApp, setSelection } from "../lib/store";
+import { api, errorMessage } from "../lib/api";
+import { copyText, measureJunk, notify, openContextMenu, setState, useApp, setSelection } from "../lib/store";
 import type { JunkCategory, JunkLocation } from "../lib/types";
 import { Dialog, EmptyState, InfoBar, PropRow, Splitter, ToolButton, ToolSep, usePaneWidth } from "../win/Controls";
 import { G, Glyph, SafetyIndicator, SafetyNote } from "../win/Glyph";
@@ -266,6 +268,20 @@ export function JunkTab() {
 }
 
 function ReviewDialog({ categories, onClose }: { categories: JunkCategory[]; onClose: () => void }) {
+  const [busy, setBusy] = useState(false);
+  const clean = async () => {
+    setBusy(true);
+    try {
+      const { result, report } = await api.cleanJunk(categories.map((c) => c.id));
+      setState({ junk: { data: report, loading: false, error: null } });
+      const skipped = result.skipped ? ` ${formatCount(result.skipped)} in use or recent ${result.skipped === 1 ? "item was" : "items were"} left alone.` : "";
+      notify("info", `Freed ${formatBytes(result.bytes)} by removing ${formatCount(result.files)} items.${skipped}`);
+      onClose();
+    } catch (e) {
+      notify("error", errorMessage(e));
+      setBusy(false);
+    }
+  };
   const total = categories.reduce((a, c) => a + c.bytes, 0);
   const files = categories.reduce((a, c) => a + c.files, 0);
   const reviewItems = categories.flatMap((c) => c.locations.filter((l) => l.level !== "safe" && l.bytes > 0));
@@ -276,13 +292,11 @@ function ReviewDialog({ categories, onClose }: { categories: JunkCategory[]; onC
       width={600}
       buttons={
         <>
-          <span title="Removing files is not available in this version of WinBS." className="inline-flex">
-            <button type="button" className="btn" disabled>
-              Clean
-            </button>
-          </span>
-          <button type="button" className="btn default" onClick={onClose}>
-            Close
+          <button type="button" className="btn" disabled={busy || total === 0} onClick={() => void clean()}>
+            {busy ? "Cleaning…" : "Clean"}
+          </button>
+          <button type="button" className="btn default" onClick={onClose} disabled={busy}>
+            Cancel
           </button>
         </>
       }
@@ -319,7 +333,10 @@ function ReviewDialog({ categories, onClose }: { categories: JunkCategory[]; onC
         </div>
       )}
       <div className="mt-[11px]">
-        <PropRow label="Removal">Not available in this version. WinBS is read-only until its file intelligence engine is complete; files in use and protected locations will always be skipped.</PropRow>
+        <PropRow label="Removal">
+          Deleted for good, not moved to the Recycle Bin (except Recycle Bin itself, which is emptied). Files in use, read-only files, protected locations and temporary files
+          less than a day old are always skipped. Some locations need File &gt; Restart as administrator.
+        </PropRow>
       </div>
     </Dialog>
   );

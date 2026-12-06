@@ -1,5 +1,7 @@
 //! Programs that start with Windows (registry Run keys and Startup folders), with the
-//! enabled/disabled state Task Manager stores under `StartupApproved`. Read-only.
+//! enabled/disabled state Task Manager stores under `StartupApproved`. `set_enabled`
+//! flips that state exactly as Task Manager does, so it is fully reversible: the Run
+//! entry or shortcut itself is never touched.
 
 use std::path::{Path, PathBuf};
 
@@ -25,6 +27,9 @@ pub struct StartupItem {
     pub source: String,
     pub location: String,
     pub safety: AppSafety,
+    /// Where the enabled state lives: (all users?, StartupApproved subkey, value name).
+    #[serde(skip)]
+    pub approval: Option<(bool, &'static str, String)>,
 }
 
 /// Find the executable in a command line such as `"C:\a b\x.exe" --flag` or `C:\a b\x.exe -y`.
@@ -210,7 +215,8 @@ pub fn list() -> Vec<StartupItem> {
                     enabled: Option<bool>,
                     scope: &str,
                     source: &str,
-                    location: String| {
+                    location: String,
+                    approval: Option<(bool, &'static str, String)>| {
         let exists = target.as_ref().is_some_and(|t| t.is_file());
         let (publisher, description) = target.as_ref().filter(|_| exists).map(|t| version_strings(t)).unwrap_or((None, None));
         let safety = classify(&entry_name, publisher.as_deref(), target.as_deref(), exists);
@@ -227,6 +233,7 @@ pub fn list() -> Vec<StartupItem> {
             source: source.to_string(),
             location,
             safety,
+            approval,
         });
     };
 
@@ -251,7 +258,8 @@ pub fn list() -> Vec<StartupItem> {
             }
             let target = executable_of(&command, |p| p.is_file());
             let enabled = approved_sub.map(|sub| approved(hive, sub, &name).unwrap_or(true));
-            push(name, command, target, enabled, scope, source, location.clone());
+            let approval = approved_sub.map(|sub| (hive == Hive::LocalMachine, sub, name.clone()));
+            push(name, command, target, enabled, scope, source, location.clone(), approval);
         }
     }
 
@@ -277,7 +285,8 @@ pub fn list() -> Vec<StartupItem> {
             };
             let enabled = Some(approved(hive, "StartupFolder", &file_name).unwrap_or(true));
             let display = file_name.rsplit_once('.').map(|(n, _)| n.to_string()).unwrap_or(file_name.clone());
-            push(display, command, target, enabled, scope, "Startup folder", dir.to_string_lossy().into_owned());
+            let approval = Some((hive == Hive::LocalMachine, "StartupFolder", file_name.clone()));
+            push(display, command, target, enabled, scope, "Startup folder", dir.to_string_lossy().into_owned(), approval);
         }
     }
     items.sort_by_key(|i| i.name.to_lowercase());
@@ -289,9 +298,65 @@ pub fn list() -> Vec<StartupItem> {
     Vec::new()
 }
 
+/// The StartupApproved value Task Manager writes: 02 = enabled; 03 + the time it was
+/// turned off = disabled.
+pub fn approved_value(enabled: bool, now_filetime: u64) -> [u8; 12] {
+    let mut v = [0u8; 12];
+    v[0] = if enabled { 0x02 } else { 0x03 };
+    if !enabled {
+        v[4..].copy_from_slice(&now_filetime.to_le_bytes());
+    }
+    v
+}
+
+/// Turn a startup app on or off. The item is looked up again from Windows by id, so the
+/// UI can't point this at anything else.
+#[cfg(windows)]
+pub fn set_enabled(id: &str, enabled: bool) -> crate::error::AppResult<StartupItem> {
+    use crate::error::AppError;
+    use crate::winreg::Hive;
+
+    let item = list().into_iter().find(|i| i.id == id).ok_or_else(|| AppError::NotFound("That startup app is no longer there. Refresh the list.".into()))?;
+    let Some((machine, sub, value)) = item.approval.clone() else {
+        return Err(AppError::InvalidInput("Run-once entries can't be turned on or off; Windows removes them after they run.".into()));
+    };
+    if !enabled && item.safety.level == SafetyLevel::Protected {
+        return Err(AppError::InvalidInput(format!("WinBS won't disable this. {}", item.safety.reason)));
+    }
+    // 100-ns intervals since 1601, as Windows stores times.
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64 / 100).unwrap_or(0) + 116_444_736_000_000_000;
+    let path = format!(r"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\{sub}");
+    let hive = if machine { Hive::LocalMachine } else { Hive::CurrentUser };
+    crate::winreg::set_binary(hive, &path, &value, &approved_value(enabled, now)).map_err(|code| {
+        if code == 5 {
+            AppError::InvalidInput("This one starts for every user on the PC. Use File > Restart as administrator, then try again.".into())
+        } else {
+            AppError::Io(std::io::Error::from_raw_os_error(code as i32))
+        }
+    })?;
+    tracing::info!(name = %item.name, enabled, "changed startup app");
+    list().into_iter().find(|i| i.id == id).ok_or_else(|| AppError::NotFound("That startup app is no longer there.".into()))
+}
+
+#[cfg(not(windows))]
+pub fn set_enabled(_id: &str, _enabled: bool) -> crate::error::AppResult<StartupItem> {
+    Err(crate::error::AppError::InvalidInput("Only available on Windows.".into()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn approved_values_match_task_manager() {
+        assert_eq!(approved_value(true, 123), [2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        let off = approved_value(false, 0x0102030405060708);
+        assert_eq!(off[0], 3);
+        assert_eq!(&off[4..], &0x0102030405060708u64.to_le_bytes());
+        // The reader treats an even first byte as enabled.
+        assert_eq!(approved_value(true, 0)[0] & 1, 0);
+        assert_eq!(off[0] & 1, 1);
+    }
 
     #[test]
     fn executable_extraction() {
