@@ -9,6 +9,7 @@ import type { RuleInfo, SystemDetails } from "./lib/types";
 import { Dialog, PropRow } from "./win/Controls";
 import { G, Glyph, SafetyIndicator } from "./win/Glyph";
 import { reveal } from "./tabs/shared";
+import { SignInDialog } from "./SignIn";
 
 const close = () => setState({ dialog: null });
 
@@ -18,6 +19,7 @@ export function DialogHost() {
   if (dialog === "about") return <AboutDialog />;
   if (dialog === "shortcuts") return <ShortcutsDialog />;
   if (dialog === "clearHistory") return <ClearHistoryDialog />;
+  if (dialog === "signIn") return <SignInDialog />;
   return null;
 }
 

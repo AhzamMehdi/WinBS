@@ -8,6 +8,7 @@ import {
   TABS,
   checkAccount,
   copyText,
+  initApp,
   getState,
   loadApps,
   loadStartup,
@@ -25,7 +26,6 @@ import {
   type TabId,
 } from "./lib/store";
 import { DialogHost } from "./dialogs";
-import { SignInWindow } from "./SignIn";
 import { AnalyzerTab } from "./tabs/AnalyzerTab";
 import { AppsTab } from "./tabs/AppsTab";
 import { DrivesTab } from "./tabs/DrivesTab";
@@ -113,7 +113,9 @@ function useMenus(): TopMenu[] {
           { label: "Restart as &administrator", disabled: elevated || running, title: elevated ? "Already running as administrator" : "Stop the scan first", onClick: () => void restartAsAdmin() },
           { label: "&Clear scan history…", disabled: running, onClick: () => setState({ dialog: "clearHistory" }) },
           { separator: true },
-          { label: username ? `Sign &out (${username})` : "Sign &out", disabled: running, title: running ? "Stop the scan first" : undefined, onClick: () => void signOut() },
+          username
+            ? { label: `Sign &out of VORP (${username})`, onClick: () => void signOut() }
+            : { label: "Sign &in to VORP…", onClick: () => setState({ dialog: "signIn" }) },
           { separator: true },
           { label: "E&xit", shortcut: "Alt+F4", onClick: () => void api.quit() },
         ],
@@ -235,16 +237,13 @@ function useStatusBar() {
 }
 
 export default function App() {
-  const account = useApp((s) => s.account);
-
   useEffect(() => {
+    void initApp();
     void checkAccount();
     // Show the window after the first paint so it never flashes unstyled.
     requestAnimationFrame(() => requestAnimationFrame(() => api.appReady().catch((e) => notify("error", errorMessage(e)))));
   }, []);
 
-  if (account.status === "checking") return <div className="h-full" style={{ background: "var(--chrome)" }} />;
-  if (account.status === "signedOut") return <SignInWindow />;
   return <MainWindow />;
 }
 

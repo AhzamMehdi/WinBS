@@ -10,11 +10,12 @@ removal pipeline exists.
 
 ## VORP account
 
-WinBS is part of the VORP family and opens only for a signed-in VORP account (password,
-with the 2FA step if it's on, or a one-time code by email). The session token is kept
-encrypted with Windows DPAPI in the app data folder; File > Sign out deletes it.
+WinBS is part of the VORP family. Signing in is optional: WinBS works fully without an
+account, and File > Sign in to VORP links it to one (password, with the 2FA step if it's on,
+or a one-time code by email). The session token is kept encrypted with Windows DPAPI in the
+app data folder; File > Sign out deletes it.
 
-What WinBS sends to VORP: the sign-in itself, and after each completed scan a small
+What WinBS sends to VORP, only while signed in: the sign-in itself, and after each completed scan a small
 summary — app version, number of scans kept, total bytes of the latest scan of each
 location and when the last scan finished. File names, paths and scan contents never
 leave the PC. All requests are made from Rust (`src-tauri/src/vorp.rs`); the UI's CSP

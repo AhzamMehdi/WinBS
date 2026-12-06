@@ -68,7 +68,7 @@ function loadSettings(): Settings {
   return { ...DEFAULTS };
 }
 
-export type DialogId = "options" | "about" | "shortcuts" | "clearHistory" | null;
+export type DialogId = "options" | "about" | "shortcuts" | "clearHistory" | "signIn" | null;
 
 export interface Loadable<T> {
   data: T | null;
@@ -76,7 +76,7 @@ export interface Loadable<T> {
   error: string | null;
 }
 
-/** VORP sign-in. WinBS opens only for a signed-in VORP account. */
+/** Optional VORP sign-in. WinBS works the same either way. */
 export type Account = { status: "checking" } | { status: "signedOut" } | { status: "signedIn"; user: VorpUser };
 
 export interface AppState {
@@ -265,34 +265,22 @@ export function measureJunk() {
 
 // ---------------------------------------------------------------- VORP account
 
-/** Restore the saved VORP session, then start the app if there is one. */
+/** Restore a saved VORP session, if any. Runs in the background at startup. */
 export async function checkAccount() {
-  applyTheme();
-  await applyAccent();
   const user = await api.vorpSession().catch(() => null);
-  if (user) await signedIn(user);
+  if (user) signedIn(user);
   else setState({ account: { status: "signedOut" } });
 }
 
-let started = false;
-
-export async function signedIn(user: VorpUser) {
-  setState({ account: { status: "signedIn", user } });
+export function signedIn(user: VorpUser) {
+  setState({ account: { status: "signedIn", user }, dialog: state.dialog === "signIn" ? null : state.dialog });
   void api.vorpReportUsage().catch(() => undefined);
-  if (!started) {
-    started = true;
-    await initApp();
-  }
 }
 
 export async function signOut() {
-  if (state.runningScanId != null) {
-    notify("info", "Stop the scan before signing out.");
-    return;
-  }
   try {
     await api.vorpSignOut();
-    setState({ account: { status: "signedOut" }, dialog: null, notice: null, selection: null });
+    setState({ account: { status: "signedOut" } });
   } catch (e) {
     notify("error", errorMessage(e));
   }

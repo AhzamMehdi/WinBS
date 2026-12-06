@@ -1,9 +1,10 @@
-// Sign-in window: WinBS opens only for a signed-in VORP account. Password sign-in with
-// the 2FA step, or a one-time code sent by email. All requests go through Rust.
+// Optional "Sign in to VORP" dialog (File menu). WinBS works without an account; signing
+// in only links it to VORP. Password sign-in with the 2FA step, or a one-time code sent by
+// email. All requests go through Rust.
 
 import { useState, type FormEvent, type ReactNode } from "react";
 import { api, errorMessage } from "./lib/api";
-import { signedIn } from "./lib/store";
+import { setState, signedIn } from "./lib/store";
 import type { SignInOutcome } from "./lib/types";
 import { InfoBar, ProgressBar } from "./win/Controls";
 
@@ -18,7 +19,9 @@ function Row({ label, children }: { label: string; children: ReactNode }) {
   );
 }
 
-export function SignInWindow() {
+const close = () => setState({ dialog: null });
+
+export function SignInDialog() {
   const [step, setStep] = useState<Step>({ kind: "password" });
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -62,12 +65,12 @@ export function SignInWindow() {
     else void run(() => api.vorpVerifyCode(email, code));
   };
 
-  const title = step.kind === "2fa" ? "Two-step verification" : step.kind === "code" ? "Enter your code" : "Sign in to WinBS";
+  const title = step.kind === "2fa" ? "Two-step verification" : step.kind === "code" ? "Enter your code" : "Sign in to VORP";
   const action = step.kind === "email" ? "Send code" : step.kind === "password" ? "Sign in" : "Verify";
 
   return (
-    <div className="flex h-full items-center justify-center p-6" style={{ background: "var(--chrome)" }}>
-      <form className="dialog" style={{ width: 400 }} onSubmit={submit} aria-label={title}>
+    <div className="dialog-layer" onKeyDown={(e) => e.key === "Escape" && !busy && close()}>
+      <form className="dialog" role="dialog" aria-modal="true" style={{ width: 400 }} onSubmit={submit} aria-label={title}>
         <div className="dialog-title">
           <span>{title}</span>
         </div>
@@ -79,7 +82,7 @@ export function SignInWindow() {
                 ? "Enter the 6-digit code from your authenticator app, or one of your backup codes."
                 : step.kind === "code"
                   ? info
-                  : "Use your VORP account. Your scans stay on this PC; WinBS only tells VORP how much it has scanned."}
+                  : "Optional. Link WinBS to your VORP account. Your scans stay on this PC; WinBS only tells VORP how much it has scanned."}
             </div>
           </div>
 
@@ -124,8 +127,8 @@ export function SignInWindow() {
           <button type="submit" className="btn default" disabled={busy}>
             {action}
           </button>
-          <button type="button" className="btn" onClick={() => void api.quit()}>
-            Exit
+          <button type="button" className="btn" onClick={close} disabled={busy}>
+            Cancel
           </button>
         </div>
       </form>
