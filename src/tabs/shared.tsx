@@ -79,6 +79,13 @@ export function entryMenu(entry: Entry, path: string, opts: { scanId?: number | 
     { label: "Copy &path", shortcut: "Ctrl+Shift+C", onClick: () => void copyText(path) },
     { label: "Copy &name", onClick: () => void copyText(entry.name) },
     { separator: true },
+    {
+      label: "Move to Recycle &Bin",
+      disabled: entry.safety?.level === "protected",
+      title: entry.safety?.level === "protected" ? entry.safety.reason : undefined,
+      onClick: () => setState({ confirmRecycle: { path, name: entry.name, size: entry.size, folder: entry.kind === "directory" } }),
+    },
+    { separator: true },
     { label: "P&roperties", shortcut: "Alt+Enter", onClick: () => properties(path) },
   );
   return items;

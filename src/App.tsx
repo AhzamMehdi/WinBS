@@ -6,9 +6,12 @@ import { api, errorMessage } from "./lib/api";
 import { formatBytes, formatCount } from "./lib/format";
 import {
   TABS,
+  checkAccount,
+  checkForUpdates,
+  installUpdate,
   copyText,
-  getState,
   initApp,
+  getState,
   loadApps,
   loadStartup,
   measureJunk,
@@ -16,6 +19,7 @@ import {
   restartAsAdmin,
   scanAllDrives,
   setState,
+  signOut,
   setTab,
   startScan,
   stopScan,
@@ -33,6 +37,7 @@ import { SlotContext, properties, reveal } from "./tabs/shared";
 import { StartupTab } from "./tabs/StartupTab";
 import { pickFolderAndScan, scanTargets } from "./tabs/scanMenu";
 import { InfoBar, ProgressBar } from "./win/Controls";
+import { Face } from "./win/Face";
 import { G, Glyph } from "./win/Glyph";
 import { ContextMenuHost, MenuBar, type MenuItem, type TopMenu } from "./win/Menu";
 
@@ -75,6 +80,8 @@ function useMenus(): TopMenu[] {
   const scan = useApp((s) => s.scans.find((x) => x.id === s.scanId) ?? null);
   // Rebuilt when drives change so the Scan submenu is current.
   const drives = useApp((s) => s.drives);
+  const account = useApp((s) => s.account);
+  const username = account.status === "signedIn" ? account.user.username : null;
 
   return useMemo<TopMenu[]>(() => {
     const view: MenuItem[] = [
@@ -108,6 +115,10 @@ function useMenus(): TopMenu[] {
         items: [
           { label: "Restart as &administrator", disabled: elevated || running, title: elevated ? "Already running as administrator" : "Stop the scan first", onClick: () => void restartAsAdmin() },
           { label: "&Clear scan history…", disabled: running, onClick: () => setState({ dialog: "clearHistory" }) },
+          { separator: true },
+          username
+            ? { label: `Sign &out of VORP (${username})`, onClick: () => void signOut() }
+            : { label: "Sign &in to VORP…", onClick: () => setState({ dialog: "signIn" }) },
           { separator: true },
           { label: "E&xit", shortcut: "Alt+F4", onClick: () => void api.quit() },
         ],
@@ -149,12 +160,13 @@ function useMenus(): TopMenu[] {
         label: "&Help",
         items: [
           { label: "&Keyboard shortcuts", onClick: () => setState({ dialog: "shortcuts" }) },
+          { label: "Check for &updates…", onClick: () => void checkForUpdates(true) },
           { separator: true },
           { label: "&About WinBS", onClick: () => setState({ dialog: "about" }) },
         ],
       },
     ];
-  }, [tab, settings, running, elevated, selection, scan, drives]);
+  }, [tab, settings, running, elevated, selection, scan, drives, username]);
 }
 
 function useGlobalKeys() {
@@ -229,20 +241,26 @@ function useStatusBar() {
 }
 
 export default function App() {
+  useEffect(() => {
+    void initApp();
+    void checkAccount();
+    // Show the window after the first paint so it never flashes unstyled.
+    requestAnimationFrame(() => requestAnimationFrame(() => api.appReady().catch((e) => notify("error", errorMessage(e)))));
+  }, []);
+
+  return <MainWindow />;
+}
+
+function MainWindow() {
   const tab = useApp((s) => s.tab);
   const showStatus = useApp((s) => s.settings.showStatusBar);
   const notice = useApp((s) => s.notice);
+  const update = useApp((s) => s.update);
   const dialog = useApp((s) => s.dialog);
   const menus = useMenus();
   const [toolbar, setToolbar] = useState<HTMLElement | null>(null);
   const status = useStatusBar();
   useGlobalKeys();
-
-  useEffect(() => {
-    void initApp();
-    // Show the window after the first paint so it never flashes unstyled.
-    requestAnimationFrame(() => requestAnimationFrame(() => api.appReady().catch((e) => notify("error", errorMessage(e)))));
-  }, []);
 
   return (
     <SlotContext.Provider value={{ toolbar, status: status.slot }}>
@@ -250,12 +268,24 @@ export default function App() {
         <MenuBar menus={menus} disabled={dialog != null} />
         <div ref={setToolbar} className="toolbar" role="toolbar" aria-label="Commands" />
         <div className="tabstrip" role="tablist" aria-label="Sections">
+          <span className="brand">
+            <Face seed="winbs" size={26} bob={false} />
+            WinBS
+          </span>
           {TABS.map((t) => (
             <button key={t.id} type="button" role="tab" className="tab" aria-selected={tab === t.id} onClick={() => setTab(t.id)}>
               {t.label}
             </button>
           ))}
         </div>
+        {update && (
+          <InfoBar kind="info">
+            <span className="mr-2">WinBS {update.version} is ready.</span>
+            <button type="button" className="btn small" disabled={update.installing} onClick={() => void installUpdate()}>
+              {update.installing ? "Installing…" : "Install and restart"}
+            </button>
+          </InfoBar>
+        )}
         {notice && (
           <InfoBar kind={notice.kind === "error" ? "warning" : "info"} onClose={() => setState({ notice: null })}>
             {notice.text}

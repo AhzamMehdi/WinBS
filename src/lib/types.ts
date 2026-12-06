@@ -55,6 +55,15 @@ export interface Entry {
   safety: Safety | null;
 }
 
+/** The signed-in VORP account. */
+export interface VorpUser {
+  userId: string;
+  username: string;
+  email: string;
+}
+
+export type SignInOutcome = { status: "signedIn"; user: VorpUser } | { status: "needs2fa"; pendingToken: string };
+
 export interface ScanSummary {
   id: number;
   rootPath: string;
@@ -236,6 +245,13 @@ export interface JunkCategory {
   bytes: number;
   level: SafetyLevel;
   locations: JunkLocation[];
+}
+
+export interface CleanResult {
+  files: number;
+  bytes: number;
+  /** Files left alone: in use, read-only, too recent, or not ours to delete. */
+  skipped: number;
 }
 
 export interface JunkReport {

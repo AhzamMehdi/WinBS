@@ -4,7 +4,7 @@
 import { useSyncExternalStore } from "react";
 import { api, errorMessage } from "./api";
 import { setDecimalUnits } from "./format";
-import type { DriveInfo, InstalledApp, JunkReport, ScanEvent, ScanProgress, ScanSummary, StartupItem, SystemInfo } from "./types";
+import type { DriveInfo, InstalledApp, JunkReport, ScanEvent, ScanProgress, ScanSummary, StartupItem, SystemInfo, VorpUser } from "./types";
 import type { MenuItem } from "../win/Menu";
 
 export type TabId = "drives" | "analyzer" | "junk" | "apps" | "startup" | "large" | "duplicates" | "empty" | "insights";
@@ -42,8 +42,8 @@ export interface Settings {
 }
 
 const DEFAULTS: Settings = {
-  theme: "system",
-  useWindowsAccent: true,
+  theme: "dark",
+  useWindowsAccent: false,
   decimalUnits: false,
   scanThreads: 0,
   startTab: "drives",
@@ -68,7 +68,7 @@ function loadSettings(): Settings {
   return { ...DEFAULTS };
 }
 
-export type DialogId = "options" | "about" | "shortcuts" | "clearHistory" | null;
+export type DialogId = "options" | "about" | "shortcuts" | "clearHistory" | "signIn" | null;
 
 export interface Loadable<T> {
   data: T | null;
@@ -76,7 +76,11 @@ export interface Loadable<T> {
   error: string | null;
 }
 
+/** Optional VORP sign-in. WinBS works the same either way. */
+export type Account = { status: "checking" } | { status: "signedOut" } | { status: "signedIn"; user: VorpUser };
+
 export interface AppState {
+  account: Account;
   tab: TabId;
   settings: Settings;
   effectiveTheme: "light" | "dark";
@@ -102,6 +106,10 @@ export interface AppState {
   contextMenu: { x: number; y: number; items: MenuItem[] } | null;
   /** The item selected in the current tab, for Edit and Tools menu commands. */
   selection: { name: string; path: string } | null;
+  /** A newer WinBS found by the (signed-in only) update check. */
+  update: { version: string; notes: string; installing: boolean } | null;
+  /** Waiting for the user to confirm Move to Recycle Bin. */
+  confirmRecycle: { path: string; name: string; size: number; folder: boolean } | null;
 }
 
 const media = window.matchMedia("(prefers-color-scheme: dark)");
@@ -109,6 +117,7 @@ const initialSettings = loadSettings();
 setDecimalUnits(initialSettings.decimalUnits);
 
 let state: AppState = {
+  account: { status: "checking" },
   tab: initialSettings.startTab === "last" ? initialSettings.lastTab : initialSettings.startTab,
   settings: initialSettings,
   effectiveTheme: "light",
@@ -130,6 +139,8 @@ let state: AppState = {
   notice: null,
   contextMenu: null,
   selection: null,
+  confirmRecycle: null,
+  update: null,
 };
 
 const listeners = new Set<() => void>();
@@ -253,9 +264,95 @@ async function loadInto<K extends "apps" | "startup" | "junk">(key: K, fn: () =>
 
 export const loadApps = () => loadInto("apps", api.installedApps);
 export const loadStartup = () => loadInto("startup", api.startupItems);
+
+/** Turn a startup app on or off (the same switch Task Manager uses; fully reversible). */
+export async function setStartupEnabled(item: StartupItem, enabled: boolean) {
+  try {
+    const updated = await api.setStartupEnabled(item.id, enabled);
+    const data = state.startup.data?.map((i) => (i.id === updated.id ? updated : i)) ?? null;
+    setState({ startup: { ...state.startup, data } });
+    notify("info", `${updated.name} ${enabled ? "will start" : "won't start"} with Windows from now on.`);
+  } catch (e) {
+    notify("error", errorMessage(e));
+  }
+}
+
+/** Move files or folders to the Recycle Bin. Saved scans still list them until a rescan. */
+export async function recycle(paths: string[], label: string) {
+  try {
+    await api.recyclePaths(paths);
+    notify("info", `Moved ${label} to the Recycle Bin. Rescan to update the map.`);
+    window.dispatchEvent(new Event("winbs:refresh"));
+    void measureJunk();
+  } catch (e) {
+    notify("error", errorMessage(e));
+  }
+}
+
+export async function uninstallApp(app: InstalledApp) {
+  try {
+    await api.uninstallApp(app.id);
+    notify("info", `${app.name}'s uninstaller is open. Follow its steps, then refresh the list.`);
+  } catch (e) {
+    notify("error", errorMessage(e));
+  }
+}
 export function measureJunk() {
   if (state.junk.loading) return Promise.resolve();
   return loadInto("junk", api.measureJunk);
+}
+
+// ---------------------------------------------------------------- VORP account
+
+/** Restore a saved VORP session, if any. Runs in the background at startup. */
+export async function checkAccount() {
+  const user = await api.vorpSession().catch(() => null);
+  if (user) signedIn(user);
+  else setState({ account: { status: "signedOut" } });
+}
+
+export function signedIn(user: VorpUser) {
+  setState({ account: { status: "signedIn", user }, dialog: state.dialog === "signIn" ? null : state.dialog });
+  void api.vorpReportUsage().catch(() => undefined);
+  void checkForUpdates(false);
+}
+
+/** Updates are for signed-in VORP users. `manual` = the user asked (Help menu). */
+export async function checkForUpdates(manual: boolean) {
+  if (state.account.status !== "signedIn") {
+    if (manual) {
+      notify("info", "Sign in to VORP to get updates.");
+      setState({ dialog: "signIn" });
+    }
+    return;
+  }
+  try {
+    const u = await api.checkUpdate();
+    if (u) setState({ update: { ...u, installing: false } });
+    else if (manual) notify("info", "WinBS is up to date.");
+  } catch (e) {
+    if (manual) notify("error", errorMessage(e));
+  }
+}
+
+export async function installUpdate() {
+  if (!state.update) return;
+  setState({ update: { ...state.update, installing: true } });
+  try {
+    await api.installUpdate(); // restarts WinBS when done
+  } catch (e) {
+    setState({ update: { ...state.update, installing: false } });
+    notify("error", errorMessage(e));
+  }
+}
+
+export async function signOut() {
+  try {
+    await api.vorpSignOut();
+    setState({ account: { status: "signedOut" } });
+  } catch (e) {
+    notify("error", errorMessage(e));
+  }
 }
 
 export async function initApp() {
@@ -336,6 +433,7 @@ async function scanFinished(summary: ScanSummary) {
   setState({ scanId: summary.status === "failed" ? state.scanId : summary.id, dataVersion: state.dataVersion + 1 });
   // Installed-app sizes come from scans, so refresh them.
   void loadApps();
+  if (summary.status === "completed") void api.vorpReportUsage().catch(() => undefined);
   const [next, ...rest] = state.queue;
   if (next && summary.status !== "cancelled") {
     setState({ queue: rest });

@@ -1,9 +1,9 @@
 // Installed Apps: what Windows lists under Installed apps, plus sizes measured by scans.
-// Read-only; uninstalling is not available yet.
+// Uninstall starts the app's own uninstaller; protected apps are refused.
 
 import { useEffect, useMemo, useState } from "react";
 import { formatBytes, formatDay } from "../lib/format";
-import { copyText, loadApps, openContextMenu, openInAnalyzer, useApp, setSelection } from "../lib/store";
+import { copyText, loadApps, openContextMenu, openInAnalyzer, uninstallApp, useApp, setSelection } from "../lib/store";
 import type { InstalledApp } from "../lib/types";
 import { EmptyState, InfoBar, PropRow, SearchField, Splitter, ToolButton, ToolSep, usePaneWidth } from "../win/Controls";
 import { G, SafetyIndicator, SafetyNote, ShellIcon } from "../win/Glyph";
@@ -69,8 +69,11 @@ export function AppsTab() {
     setSelection(sel?.installLocation ? { name: sel.name, path: sel.installLocation } : null);
   }, [sel]);
 
+  const blocked = (a: InstalledApp | null) =>
+    !a ? "Select an app" : !a.uninstallCommand ? "This app has no uninstaller registered." : a.safety.level === "protected" ? a.safety.reason : null;
+
   const menu = (a: InstalledApp) => [
-    { label: "&Uninstall", disabled: true, title: "Uninstalling is not available in this version." },
+    { label: "&Uninstall…", disabled: blocked(a) != null, title: blocked(a) ?? undefined, onClick: () => void uninstallApp(a) },
     { separator: true as const },
     { label: "Open install &folder", disabled: !a.installLocation, onClick: () => a.installLocation && reveal(a.installLocation) },
     {
@@ -115,8 +118,8 @@ export function AppsTab() {
   return (
     <>
       <TabToolbar>
-        <span title="Uninstalling is not available in this version." className="inline-flex">
-          <ToolButton glyph={G.delete} label="Uninstall" disabled />
+        <span title={blocked(sel) ?? "Opens the app's own uninstaller"} className="inline-flex">
+          <ToolButton glyph={G.delete} label="Uninstall" disabled={blocked(sel) != null} onClick={() => sel && void uninstallApp(sel)} />
         </span>
         <ToolSep />
         <ToolButton glyph={G.reveal} label="Open install folder" onClick={() => sel?.installLocation && reveal(sel.installLocation)} disabled={!sel?.installLocation} />

@@ -1,3 +1,4 @@
+mod actions;
 mod apps;
 mod categories;
 mod cmd_system;
@@ -14,6 +15,8 @@ mod scan;
 mod shell;
 mod startup;
 mod tools;
+mod update;
+mod vorp;
 #[cfg(windows)]
 mod winreg;
 
@@ -43,6 +46,8 @@ fn init_logging(log_dir: Option<std::path::PathBuf>) {
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .manage(update::UpdateState::default())
         .setup(|app| {
             let log_dir = app.path().app_log_dir().ok();
             init_logging(log_dir.clone());
@@ -52,11 +57,22 @@ pub fn run() {
             let elevated = platform::is_elevated();
             tracing::info!(db = %db_path.display(), elevated, version = env!("CARGO_PKG_VERSION"), "WinBS started");
             app.manage(commands::AppState::new(db_path, log_dir, elevated));
+            app.manage(vorp::VorpState::load(data_dir.join("vorp-session.bin")));
             cmd_system::show_window_fallback(app.handle());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             commands::get_system_info,
+            vorp::vorp_session,
+            vorp::vorp_sign_in,
+            vorp::vorp_verify_2fa,
+            vorp::vorp_request_code,
+            vorp::vorp_verify_code,
+            vorp::vorp_sign_out,
+            vorp::vorp_report_usage,
+            vorp::vorp_open_site,
+            update::check_update,
+            update::install_update,
             commands::list_drives,
             commands::list_scans,
             commands::get_scan,
@@ -82,6 +98,10 @@ pub fn run() {
             cmd_system::get_accent_palette,
             cmd_tools::list_installed_apps,
             cmd_tools::list_startup_items,
+            cmd_tools::set_startup_enabled,
+            cmd_tools::clean_junk,
+            cmd_tools::recycle_paths,
+            cmd_tools::uninstall_app,
             cmd_tools::get_junk_report,
             cmd_tools::measure_junk,
             cmd_tools::find_large_files,

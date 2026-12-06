@@ -1,5 +1,7 @@
-//! Measures well-known junk locations (temporary files, caches, logs, Recycle Bin).
-//! Read-only: it counts files and bytes and never removes anything.
+//! Measures well-known junk locations (temporary files, caches, logs, Recycle Bin), and
+//! cleans them on request. Cleaning only ever deletes inside those known locations, never
+//! follows links or junctions out of them, skips anything in use, read-only or protected,
+//! and leaves the location folders themselves in place.
 
 use std::path::{Path, PathBuf};
 
@@ -354,6 +356,127 @@ fn query_recycle_bin() -> (u64, u64, bool) {
     (0, 0, false)
 }
 
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CleanResult {
+    pub files: u64,
+    pub bytes: u64,
+    /// Files left alone: in use, read-only, too recent, or not ours to delete.
+    pub skipped: u64,
+}
+
+/// Temporary files younger than this are left alone: an app may still be using them.
+const TEMP_KEEP_SECS: u64 = 24 * 60 * 60;
+const MAX_DEPTH: usize = 64;
+
+/// Links, junctions and cloud placeholders all carry a reparse point; never touch them.
+fn is_reparse(md: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        md.file_attributes() & 0x400 != 0
+    }
+    #[cfg(not(windows))]
+    {
+        md.file_type().is_symlink()
+    }
+}
+
+fn is_read_only(md: &std::fs::Metadata) -> bool {
+    md.permissions().readonly()
+}
+
+/// Delete files under `dir` (not `dir` itself). Emptied subfolders are removed too.
+fn clean_dir(dir: &Path, filter: Option<fn(&str) -> bool>, recursive: bool, keep_after: Option<std::time::SystemTime>, depth: usize, r: &mut CleanResult) {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        r.skipped += 1;
+        return;
+    };
+    for e in rd.flatten() {
+        // DirEntry metadata does not follow links on Windows.
+        let Ok(md) = e.metadata() else {
+            r.skipped += 1;
+            continue;
+        };
+        if md.file_type().is_symlink() || is_reparse(&md) {
+            continue;
+        }
+        let path = e.path();
+        if md.is_dir() {
+            if recursive && depth < MAX_DEPTH {
+                clean_dir(&path, filter, recursive, keep_after, depth + 1, r);
+                // Only succeeds once it is empty; a non-empty folder is simply kept.
+                let _ = std::fs::remove_dir(&path);
+            }
+            continue;
+        }
+        if let Some(f) = filter {
+            if !f(&e.file_name().to_string_lossy().to_lowercase()) {
+                continue;
+            }
+        }
+        let recent = keep_after.is_some_and(|t| md.modified().is_ok_and(|m| m > t));
+        if recent || is_read_only(&md) {
+            r.skipped += 1;
+            continue;
+        }
+        match std::fs::remove_file(&path) {
+            Ok(()) => {
+                r.files += 1;
+                r.bytes += md.len();
+            }
+            Err(_) => r.skipped += 1, // in use or access denied
+        }
+    }
+}
+
+/// Clean the given categories (ids from the report). Unknown ids are ignored.
+pub fn clean(ids: &[String]) -> CleanResult {
+    let mut r = CleanResult::default();
+    for id in ids {
+        if id == "recycleBin" {
+            let (items, bytes, ok) = query_recycle_bin();
+            if ok && items > 0 && empty_recycle_bin() {
+                r.files += items;
+                r.bytes += bytes;
+            }
+            continue;
+        }
+        let keep_after = (id == "temp").then(|| std::time::SystemTime::now() - std::time::Duration::from_secs(TEMP_KEEP_SECS));
+        for s in category_specs(id) {
+            let sf = if s.filter.is_some() {
+                safety::classify(&s.path.join("thumbcache_0.db").to_string_lossy(), EntryKind::File, 0)
+            } else {
+                safety::classify(&s.path.to_string_lossy(), EntryKind::Directory, 0)
+            };
+            // Never clean a location the safety rules protect, and never a link itself.
+            if sf.level == SafetyLevel::Protected {
+                continue;
+            }
+            match std::fs::symlink_metadata(&s.path) {
+                Ok(md) if md.is_dir() && !is_reparse(&md) => {}
+                _ => continue,
+            }
+            clean_dir(&s.path, s.filter, s.recursive, keep_after, 0, &mut r);
+        }
+    }
+    tracing::info!(files = r.files, bytes = r.bytes, skipped = r.skipped, ?ids, "cleaned junk");
+    r
+}
+
+#[cfg(windows)]
+fn empty_recycle_bin() -> bool {
+    use windows_sys::Win32::UI::Shell::{SHERB_NOCONFIRMATION, SHERB_NOPROGRESSUI, SHERB_NOSOUND, SHEmptyRecycleBinW};
+    // SAFETY: null window and root empty every drive's Recycle Bin without UI.
+    let hr = unsafe { SHEmptyRecycleBinW(std::ptr::null_mut(), std::ptr::null(), SHERB_NOCONFIRMATION | SHERB_NOPROGRESSUI | SHERB_NOSOUND) };
+    hr >= 0
+}
+
+#[cfg(not(windows))]
+fn empty_recycle_bin() -> bool {
+    false
+}
+
 /// Measure every category in parallel.
 pub fn measure() -> JunkReport {
     let started = std::time::Instant::now();
@@ -382,6 +505,45 @@ mod tests {
         let f = |n: &str| n.starts_with("thumbcache_");
         let (thumbs, _) = measure_dir(dir.path(), Some(&f), false);
         assert_eq!((thumbs.files, thumbs.bytes), (1, 100));
+    }
+
+    #[test]
+    fn cleans_inside_only_and_keeps_recent_and_read_only() {
+        let root = tempfile::tempdir().unwrap();
+        let junk = root.path().join("junk");
+        let outside = root.path().join("outside");
+        std::fs::create_dir_all(junk.join("sub/deeper")).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(junk.join("a.tmp"), vec![0u8; 10]).unwrap();
+        std::fs::write(junk.join("sub/deeper/b.tmp"), vec![0u8; 5]).unwrap();
+        std::fs::write(junk.join("ro.tmp"), b"x").unwrap();
+        let mut p = std::fs::metadata(junk.join("ro.tmp")).unwrap().permissions();
+        p.set_readonly(true);
+        std::fs::set_permissions(junk.join("ro.tmp"), p).unwrap();
+        std::fs::write(outside.join("keep.txt"), b"keep").unwrap();
+        // A junction/symlink inside junk pointing outside must not be followed.
+        #[cfg(windows)]
+        let _ = std::process::Command::new("cmd").args(["/C", "mklink", "/J"]).arg(junk.join("link")).arg(&outside).status();
+
+        let mut r = CleanResult::default();
+        clean_dir(&junk, None, true, None, 0, &mut r);
+        assert_eq!((r.files, r.bytes), (2, 15));
+        assert_eq!(r.skipped, 1, "read-only file is skipped");
+        assert!(junk.is_dir(), "the location itself stays");
+        assert!(!junk.join("sub").exists(), "emptied subfolders go");
+        assert!(junk.join("ro.tmp").exists());
+        assert!(outside.join("keep.txt").exists(), "nothing outside is touched");
+
+        // Recent files are kept when a cutoff is given.
+        std::fs::write(junk.join("new.tmp"), b"n").unwrap();
+        let mut r = CleanResult::default();
+        clean_dir(&junk, None, true, Some(std::time::SystemTime::now() - std::time::Duration::from_secs(3600)), 0, &mut r);
+        assert!(junk.join("new.tmp").exists());
+
+        let mut p = std::fs::metadata(junk.join("ro.tmp")).unwrap().permissions();
+        #[allow(clippy::permissions_set_readonly_false)]
+        p.set_readonly(false);
+        std::fs::set_permissions(junk.join("ro.tmp"), p).unwrap();
     }
 
     #[test]

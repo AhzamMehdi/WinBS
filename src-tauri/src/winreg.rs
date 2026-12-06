@@ -1,4 +1,5 @@
-//! Minimal, read-only Windows registry access. WinBS never writes to the registry.
+//! Minimal Windows registry access. The only write is `set_binary`, used to turn startup
+//! apps on and off the way Task Manager does.
 
 #![cfg(windows)]
 
@@ -7,10 +8,39 @@ use std::os::windows::ffi::OsStrExt;
 
 use windows_sys::Win32::Foundation::{ERROR_SUCCESS, FILETIME};
 use windows_sys::Win32::System::Registry::{
-    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_32KEY, KEY_WOW64_64KEY, REG_BINARY, REG_DWORD,
-    REG_EXPAND_SZ, REG_QWORD, REG_SZ, RegCloseKey, RegEnumKeyExW, RegEnumValueW, RegOpenKeyExW, RegQueryInfoKeyW,
-    RegQueryValueExW,
+    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_SET_VALUE, KEY_WOW64_32KEY, KEY_WOW64_64KEY, REG_BINARY,
+    REG_DWORD, REG_EXPAND_SZ, REG_OPTION_NON_VOLATILE, REG_QWORD, REG_SZ, RegCloseKey, RegCreateKeyExW, RegEnumKeyExW,
+    RegEnumValueW, RegOpenKeyExW, RegQueryInfoKeyW, RegQueryValueExW, RegSetValueExW,
 };
+
+/// Write a REG_BINARY value, creating the key if needed (64-bit view). Err holds the
+/// Win32 error code (5 = access denied).
+pub fn set_binary(hive: Hive, path: &str, name: &str, data: &[u8]) -> Result<(), u32> {
+    let mut key: HKEY = std::ptr::null_mut();
+    let wp = wide(path);
+    // SAFETY: valid NUL-terminated path; out pointer for the created/opened key.
+    let rc = unsafe {
+        RegCreateKeyExW(
+            hive.handle(),
+            wp.as_ptr(),
+            0,
+            std::ptr::null(),
+            REG_OPTION_NON_VOLATILE,
+            KEY_SET_VALUE | KEY_WOW64_64KEY,
+            std::ptr::null(),
+            &mut key,
+            std::ptr::null_mut(),
+        )
+    };
+    if rc != ERROR_SUCCESS {
+        return Err(rc);
+    }
+    let _guard = Key(key);
+    let wn = wide(name);
+    // SAFETY: open key, NUL-terminated value name, `data.len()` readable bytes.
+    let rc = unsafe { RegSetValueExW(key, wn.as_ptr(), 0, REG_BINARY, data.as_ptr(), data.len() as u32) };
+    if rc == ERROR_SUCCESS { Ok(()) } else { Err(rc) }
+}
 
 pub fn wide(s: &str) -> Vec<u16> {
     OsStr::new(s).encode_wide().chain(std::iter::once(0)).collect()
