@@ -15,6 +15,7 @@ mod scan;
 mod shell;
 mod startup;
 mod tools;
+mod update;
 mod vorp;
 #[cfg(windows)]
 mod winreg;
@@ -45,6 +46,8 @@ fn init_logging(log_dir: Option<std::path::PathBuf>) {
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .manage(update::UpdateState::default())
         .setup(|app| {
             let log_dir = app.path().app_log_dir().ok();
             init_logging(log_dir.clone());
@@ -68,6 +71,8 @@ pub fn run() {
             vorp::vorp_sign_out,
             vorp::vorp_report_usage,
             vorp::vorp_open_site,
+            update::check_update,
+            update::install_update,
             commands::list_drives,
             commands::list_scans,
             commands::get_scan,

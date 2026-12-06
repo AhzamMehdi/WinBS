@@ -64,6 +64,11 @@ impl VorpState {
         VorpState { path, session: Mutex::new(session) }
     }
 
+    /// The session token, if signed in.
+    pub fn token(&self) -> Option<String> {
+        self.get().map(|s| s.token)
+    }
+
     fn get(&self) -> Option<Session> {
         self.session.lock().ok().and_then(|s| s.clone())
     }

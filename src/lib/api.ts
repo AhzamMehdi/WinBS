@@ -46,6 +46,8 @@ export const api = {
   vorpSignOut: () => invoke<void>("vorp_sign_out"),
   vorpReportUsage: () => invoke<void>("vorp_report_usage"),
   vorpOpenSite: () => invoke<void>("vorp_open_site"),
+  checkUpdate: () => invoke<{ version: string; notes: string } | null>("check_update"),
+  installUpdate: () => invoke<void>("install_update"),
 
   // Scanning and browsing
   systemInfo: () => invoke<SystemInfo>("get_system_info"),

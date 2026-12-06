@@ -7,6 +7,8 @@ import { formatBytes, formatCount } from "./lib/format";
 import {
   TABS,
   checkAccount,
+  checkForUpdates,
+  installUpdate,
   copyText,
   initApp,
   getState,
@@ -157,6 +159,7 @@ function useMenus(): TopMenu[] {
         label: "&Help",
         items: [
           { label: "&Keyboard shortcuts", onClick: () => setState({ dialog: "shortcuts" }) },
+          { label: "Check for &updates…", onClick: () => void checkForUpdates(true) },
           { separator: true },
           { label: "&About WinBS", onClick: () => setState({ dialog: "about" }) },
         ],
@@ -251,6 +254,7 @@ function MainWindow() {
   const tab = useApp((s) => s.tab);
   const showStatus = useApp((s) => s.settings.showStatusBar);
   const notice = useApp((s) => s.notice);
+  const update = useApp((s) => s.update);
   const dialog = useApp((s) => s.dialog);
   const menus = useMenus();
   const [toolbar, setToolbar] = useState<HTMLElement | null>(null);
@@ -269,6 +273,14 @@ function MainWindow() {
             </button>
           ))}
         </div>
+        {update && (
+          <InfoBar kind="info">
+            <span className="mr-2">WinBS {update.version} is ready.</span>
+            <button type="button" className="btn small" disabled={update.installing} onClick={() => void installUpdate()}>
+              {update.installing ? "Installing…" : "Install and restart"}
+            </button>
+          </InfoBar>
+        )}
         {notice && (
           <InfoBar kind={notice.kind === "error" ? "warning" : "info"} onClose={() => setState({ notice: null })}>
             {notice.text}

@@ -25,6 +25,9 @@ pub enum AppError {
     /// A VORP account request failed; the message is safe to show as is.
     #[error("{0}")]
     Vorp(String),
+
+    #[error("Sign in to VORP to get updates.")]
+    SignedOut,
 }
 
 impl AppError {
@@ -37,6 +40,7 @@ impl AppError {
             AppError::ScanInProgress => "scan_in_progress",
             AppError::Internal(_) => "internal",
             AppError::Vorp(_) => "vorp",
+            AppError::SignedOut => "signed_out",
         }
     }
 }

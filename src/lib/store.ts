@@ -106,6 +106,8 @@ export interface AppState {
   contextMenu: { x: number; y: number; items: MenuItem[] } | null;
   /** The item selected in the current tab, for Edit and Tools menu commands. */
   selection: { name: string; path: string } | null;
+  /** A newer WinBS found by the (signed-in only) update check. */
+  update: { version: string; notes: string; installing: boolean } | null;
   /** Waiting for the user to confirm Move to Recycle Bin. */
   confirmRecycle: { path: string; name: string; size: number; folder: boolean } | null;
 }
@@ -138,6 +140,7 @@ let state: AppState = {
   contextMenu: null,
   selection: null,
   confirmRecycle: null,
+  update: null,
 };
 
 const listeners = new Set<() => void>();
@@ -311,6 +314,36 @@ export async function checkAccount() {
 export function signedIn(user: VorpUser) {
   setState({ account: { status: "signedIn", user }, dialog: state.dialog === "signIn" ? null : state.dialog });
   void api.vorpReportUsage().catch(() => undefined);
+  void checkForUpdates(false);
+}
+
+/** Updates are for signed-in VORP users. `manual` = the user asked (Help menu). */
+export async function checkForUpdates(manual: boolean) {
+  if (state.account.status !== "signedIn") {
+    if (manual) {
+      notify("info", "Sign in to VORP to get updates.");
+      setState({ dialog: "signIn" });
+    }
+    return;
+  }
+  try {
+    const u = await api.checkUpdate();
+    if (u) setState({ update: { ...u, installing: false } });
+    else if (manual) notify("info", "WinBS is up to date.");
+  } catch (e) {
+    if (manual) notify("error", errorMessage(e));
+  }
+}
+
+export async function installUpdate() {
+  if (!state.update) return;
+  setState({ update: { ...state.update, installing: true } });
+  try {
+    await api.installUpdate(); // restarts WinBS when done
+  } catch (e) {
+    setState({ update: { ...state.update, installing: false } });
+    notify("error", errorMessage(e));
+  }
 }
 
 export async function signOut() {
