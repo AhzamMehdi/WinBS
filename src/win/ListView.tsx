@@ -2,11 +2,12 @@
 // keyboard navigation and context menus.
 
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Face } from "./Face";
 import { G, Glyph } from "./Glyph";
 import { getState, updateSettings } from "../lib/store";
 
-export const ROW_HEIGHT = 22;
-const HEADER_HEIGHT = 24;
+export const ROW_HEIGHT = 32;
+const HEADER_HEIGHT = 34;
 
 export interface Column<T> {
   key: string;
@@ -231,7 +232,12 @@ export function ListView<T>(p: ListViewProps<T>) {
           );
         })}
       </div>
-      {rows.length === 0 && p.empty && <div className="lv-empty">{p.empty}</div>}
+      {rows.length === 0 && p.empty && (
+        <div className="lv-empty">
+          <Face seed={typeof p.empty === "string" ? p.empty : "empty"} size={56} />
+          <div className="mt-3">{p.empty}</div>
+        </div>
+      )}
     </div>
   );
 }

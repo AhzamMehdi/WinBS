@@ -142,7 +142,7 @@ export function JunkTab() {
     <>
       <TabToolbar>
         <ToolButton glyph={G.refresh} label={junk.loading ? "Measuring…" : "Measure again"} onClick={() => void measureJunk()} disabled={junk.loading} title="Measure again (F5)" />
-        <ToolButton glyph={G.broom} label="Review selected…" onClick={() => setReview(true)} disabled={chosen.length === 0} />
+        <ToolButton glyph={G.broom} label="Clean selected…" onClick={() => setReview(true)} disabled={chosen.length === 0} />
         <ToolSep />
         <ToolButton
           glyph={G.reveal}
@@ -155,7 +155,7 @@ export function JunkTab() {
         <ToolButton label="Select none" onClick={() => setChecked(new Set())} disabled={!report} />
       </TabToolbar>
 
-      <InfoBar kind="info">WinBS measures junk but does not remove files yet. Use Review selected to see exactly what a cleanup would include.</InfoBar>
+      <InfoBar kind="info">Pick what to clean, then choose Clean selected. You will see exactly what goes before anything is removed.</InfoBar>
       {junk.error && <InfoBar>{junk.error}</InfoBar>}
 
       {!report ? (

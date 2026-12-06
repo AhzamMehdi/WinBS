@@ -1,0 +1,184 @@
+// Development only: lets the UI run in a normal browser (pnpm dev, no Tauri) with sample
+// data, so the look can be worked on and shown on localhost. Loaded from main.tsx only
+// when import.meta.env.DEV and there is no Tauri runtime. Never part of a build.
+
+import type { Category, Entry, InstalledApp, JunkReport, StartupItem, TreeNode } from "../lib/types";
+
+const GB = 1024 ** 3;
+const MB = 1024 ** 2;
+const now = Date.now();
+const day = 86_400_000;
+
+let nextId = 1;
+const entries = new Map<number, Entry & { children: number[] }>();
+const BYTES_ORDER: Category[] = ["video", "audio", "image", "document", "archive", "executable", "code", "data", "system"];
+
+function file(name: string, size: number, category: Category, ext: string | null): number {
+  const id = nextId++;
+  entries.set(id, {
+    id, parentId: null, name, kind: "file", extension: ext, category, size, fileCount: 0, dirCount: 0, childCount: 0,
+    modifiedMs: now - Math.floor(Math.random() * 400) * day, createdMs: now - 500 * day, attributes: 0, hidden: false,
+    system: false, readOnly: false, scanState: "scanned", access: "ok", categoryBytes: [], safety: null, children: [],
+  });
+  return id;
+}
+
+function dir(name: string, kids: number[]): number {
+  const id = nextId++;
+  const cb = BYTES_ORDER.map(() => 0);
+  let size = 0, files = 0, dirs = 0;
+  for (const k of kids) {
+    const e = entries.get(k)!;
+    e.parentId = id;
+    size += e.size;
+    if (e.kind === "file") {
+      files++;
+      const i = BYTES_ORDER.indexOf(e.category);
+      if (i >= 0) cb[i] += e.size;
+    } else {
+      files += e.fileCount;
+      dirs += e.dirCount + 1;
+      e.categoryBytes.forEach((b, i) => (cb[i] += b));
+    }
+  }
+  entries.set(id, {
+    id, parentId: null, name, kind: "directory", extension: null, category: "folder", size, fileCount: files, dirCount: dirs,
+    childCount: kids.length, modifiedMs: now - 3 * day, createdMs: now - 600 * day, attributes: 16, hidden: false, system: false,
+    readOnly: false, scanState: "scanned", access: "ok", categoryBytes: cb, safety: null, children: kids,
+  });
+  return id;
+}
+
+const many = (prefix: string, n: number, size: number, cat: Category, ext: string) =>
+  Array.from({ length: n }, (_, i) => file(`${prefix}${i + 1}.${ext}`, Math.round(size * (0.4 + Math.random())), cat, ext));
+
+const root = dir("C:\\", [
+  dir("Users", [
+    dir("Aditya", [
+      dir("Videos", [...many("trip-", 6, 2.1 * GB, "video", "mp4"), file("birthday.mov", 4.8 * GB, "video", "mov")]),
+      dir("Pictures", [dir("Camera Roll", many("IMG_", 40, 6 * MB, "image", "jpg")), ...many("screenshot-", 25, 1.5 * MB, "image", "png")]),
+      dir("Documents", [...many("report-", 14, 2 * MB, "document", "pdf"), ...many("notes-", 10, 120_000, "document", "docx")]),
+      dir("Downloads", [file("game-setup.exe", 3.2 * GB, "executable", "exe"), file("photos-2025.zip", 5.6 * GB, "archive", "zip"), ...many("song-", 30, 8 * MB, "audio", "mp3")]),
+      dir("Projects", [dir("vorp", [...many("module-", 40, 40_000, "code", "ts"), dir("node_modules", many("pkg-", 60, 4 * MB, "code", "js"))])]),
+    ]),
+  ]),
+  dir("Program Files", [dir("Steam", many("game-data-", 8, 3.5 * GB, "data", "pak")), dir("Adobe", many("lib-", 20, 90 * MB, "executable", "dll"))]),
+  dir("Windows", [dir("System32", many("sys-", 50, 30 * MB, "system", "dll")), dir("WinSxS", many("pkg-", 40, 60 * MB, "system", "dll"))]),
+  file("pagefile.sys", 12 * GB, "system", "sys"),
+  file("hiberfil.sys", 6.4 * GB, "system", "sys"),
+]);
+
+const plain = (id: number): Entry => {
+  const { children: _c, ...e } = entries.get(id)!;
+  return e;
+};
+const pathOf = (id: number): string => {
+  const e = entries.get(id)!;
+  if (e.parentId == null) return e.name;
+  const p = pathOf(e.parentId);
+  return p.endsWith("\\") ? p + e.name : `${p}\\${e.name}`;
+};
+const tree = (id: number, depth: number, limit: number): TreeNode => {
+  const e = entries.get(id)!;
+  const kids = [...e.children].sort((a, b) => entries.get(b)!.size - entries.get(a)!.size);
+  const shown = depth > 0 ? kids.slice(0, limit) : [];
+  const rest = kids.slice(shown.length);
+  return {
+    entry: plain(id),
+    children: shown.map((k) => tree(k, depth - 1, limit)),
+    others: rest.length ? { count: rest.length, size: rest.reduce((a, k) => a + entries.get(k)!.size, 0) } : null,
+  };
+};
+const rootEntry = entries.get(root)!;
+const scan = {
+  id: 1, rootPath: "C:\\", rootEntryId: root, status: "completed", startedAtMs: now - 2 * 3_600_000, finishedAtMs: now - 2 * 3_600_000 + 9_000,
+  fileCount: rootEntry.fileCount, dirCount: rootEntry.dirCount, totalSize: rootEntry.size, errorCount: 0, elevated: true, message: null,
+};
+
+const safe = (reason: string) => ({ level: "safe" as const, reason });
+const review = (reason: string) => ({ level: "review" as const, reason });
+const loc = (label: string, path: string, files: number, bytes: number, level: "safe" | "review" = "safe") => ({
+  label, path, files, bytes, status: "ok" as const, level, reason: level === "safe" ? "Rebuilt automatically when needed." : "Check nothing here is still needed.",
+});
+const junk: JunkReport = {
+  measuredAtMs: now - 60_000,
+  elapsedMs: 1400,
+  categories: [
+    { id: "temp", name: "Temporary files", description: "Files apps create for short-term use and normally leave behind.", unit: "files", files: 4210, bytes: 3.4 * GB, level: "safe", locations: [loc("Your temporary files", "C:\\Users\\Aditya\\AppData\\Local\\Temp", 4100, 3.1 * GB), loc("Windows temporary files", "C:\\Windows\\Temp", 110, 0.3 * GB)] },
+    { id: "browserCache", name: "Browser cache", description: "Copies of web pages and scripts kept by your browsers.", unit: "files", files: 18800, bytes: 2.2 * GB, level: "safe", locations: [loc("Google Chrome (Default): Cache", "C:\\…\\Chrome\\User Data\\Default\\Cache", 12000, 1.5 * GB), loc("Microsoft Edge (Default): Cache", "C:\\…\\Edge\\User Data\\Default\\Cache", 6800, 0.7 * GB)] },
+    { id: "windowsCache", name: "Windows cache", description: "Windows Update downloads and the Delivery Optimization cache.", unit: "files", files: 320, bytes: 1.9 * GB, level: "safe", locations: [loc("Windows Update downloads", "C:\\Windows\\SoftwareDistribution\\Download", 320, 1.9 * GB)] },
+    { id: "recycleBin", name: "Recycle Bin", description: "Items you deleted that can still be restored.", unit: "items", files: 58, bytes: 860 * MB, level: "review", locations: [loc("Recycle Bin (all drives)", "", 58, 860 * MB, "review")] },
+    { id: "thumbnails", name: "Thumbnail cache", description: "Preview images File Explorer keeps.", unit: "files", files: 12, bytes: 240 * MB, level: "safe", locations: [loc("Explorer thumbnail and icon cache", "C:\\…\\Explorer", 12, 240 * MB)] },
+    { id: "logs", name: "Log files and crash reports", description: "Logs, error reports and memory dumps.", unit: "files", files: 900, bytes: 410 * MB, level: "safe", locations: [loc("App crash dumps", "C:\\…\\CrashDumps", 40, 300 * MB), loc("Windows logs", "C:\\Windows\\Logs", 860, 110 * MB)] },
+  ],
+};
+
+const app = (name: string, publisher: string, size: number, level: "safe" | "review" = "safe"): InstalledApp => ({
+  id: name, name, publisher, version: "1.0", installedMs: now - Math.floor(Math.random() * 300) * day, installedFromKeyTime: false,
+  estimatedSize: size, measuredSize: null, measuredEntryId: null, measuredScanId: null, installLocation: `C:\\Program Files\\${name}`,
+  uninstallCommand: `"C:\\Program Files\\${name}\\uninstall.exe"`, modifyAvailable: false, windowsInstaller: false, scope: "allUsers",
+  architecture: "64-bit", registryKey: "", displayIcon: null, helpLink: null, aboutUrl: null, comments: null, hiddenReason: null,
+  safety: level === "safe" ? safe("A standard app with its own uninstaller.") : review("Shared runtime. Other programs may need it."),
+});
+const apps = [app("Steam", "Valve", 28 * GB), app("Adobe Photoshop", "Adobe", 4.1 * GB), app("Spotify", "Spotify AB", 480 * MB), app("Discord", "Discord Inc.", 390 * MB), app("Visual Studio Code", "Microsoft", 380 * MB), app("Microsoft Visual C++ 2022 Redistributable", "Microsoft", 25 * MB, "review"), app("VORP", "VORP", 120 * MB), app("Zoom", "Zoom Video", 290 * MB)];
+
+const start = (name: string, publisher: string, enabled: boolean, level: "safe" | "review" | "protected" = "safe"): StartupItem => ({
+  id: name, name, entryName: name, command: `"C:\\Program Files\\${name}\\${name}.exe" --background`, targetPath: null, targetExists: false,
+  publisher, enabled, scope: "currentUser", source: "Registry", location: "HKCU\\…\\Run",
+  safety: level === "protected" ? { level, reason: "Security software. Keep it starting with Windows." } : level === "review" ? review("A hardware utility.") : safe("Disabling a startup app is reversible."),
+});
+let startup = [start("Spotify", "Spotify AB", true), start("Discord", "Discord Inc.", true), start("Steam", "Valve", true), start("Microsoft Teams", "Microsoft", false), start("Windows Security", "Microsoft", true, "protected"), start("Realtek Audio Console", "Realtek", true, "review"), start("VORP", "VORP", true)];
+
+const handlers: Record<string, (a: any) => unknown> = {
+  vorp_session: () => ({ userId: "u1", username: "file_goblin", email: "goblin@example.com" }),
+  vorp_report_usage: () => null,
+  check_update: () => null,
+  get_system_info: () => ({ elevated: true, databasePath: "C:\\…\\winbs.sqlite", version: "0.1.0" }),
+  get_system_details: () => ({ version: "0.1.0", elevated: true, osName: "Windows 11 Home", osBuild: "26200", computerName: "ADITYA-PC", webviewVersion: "131", databasePath: "", databaseBytes: 0, logDir: null }),
+  list_drives: () => [
+    { root: "C:\\", letter: "C", label: "Windows", filesystem: "NTFS", driveType: "fixed", totalBytes: 512 * GB, freeBytes: 118 * GB, usedBytes: 394 * GB, available: true, error: null },
+    { root: "D:\\", letter: "D", label: "Games", filesystem: "NTFS", driveType: "fixed", totalBytes: 1024 * GB, freeBytes: 410 * GB, usedBytes: 614 * GB, available: true, error: null },
+    { root: "E:\\", letter: "E", label: "USB", filesystem: "exFAT", driveType: "removable", totalBytes: 64 * GB, freeBytes: 51 * GB, usedBytes: 13 * GB, available: true, error: null },
+  ],
+  list_scans: () => [scan],
+  get_active_scan: () => null,
+  get_tree: (a) => tree(a.entryId, a.depth ?? 2, a.topLimit ?? 250),
+  get_children: (a) => {
+    const kids = [...entries.get(a.parentId)!.children].map(plain).sort((x, y) => (a.descending ? y.size - x.size : x.size - y.size));
+    return { items: kids.slice(a.offset, a.offset + a.limit), total: kids.length, offset: a.offset };
+  },
+  get_entry_details: (a) => {
+    const ancestors = [];
+    for (let p = entries.get(a.entryId)!.parentId; p != null; p = entries.get(p)!.parentId) ancestors.unshift({ id: p, name: entries.get(p)!.name });
+    return { entry: plain(a.entryId), path: pathOf(a.entryId), parentPath: null, ancestors, live: { exists: true, size: entries.get(a.entryId)!.size, allocatedSize: null, modifiedMs: null, changedSinceScan: false } };
+  },
+  search_entries: () => ({ hits: [], truncated: false }),
+  get_icons: (a) => a.requests.map(() => null),
+  get_type_names: (a) => a.extensions.map((e: string) => ({ extension: e, name: `${e.toUpperCase()} File` })),
+  get_accent_palette: () => null,
+  get_junk_report: () => junk,
+  measure_junk: () => junk,
+  clean_junk: () => ({ result: { files: 0, bytes: 0, skipped: 0 }, report: junk }),
+  list_installed_apps: () => apps,
+  list_startup_items: () => startup,
+  set_startup_enabled: (a) => {
+    startup = startup.map((s) => (s.id === a.id ? { ...s, enabled: a.enabled } : s));
+    return startup.find((s) => s.id === a.id);
+  },
+  find_large_files: () => ({ hits: [...entries.keys()].filter((k) => entries.get(k)!.kind === "file").map((k) => ({ entry: plain(k), path: pathOf(k) })).sort((x, y) => y.entry.size - x.entry.size).slice(0, 100), truncated: false, hiddenProtected: 2 }),
+  find_empty_folders: () => ({ hits: [], truncated: false, hiddenProtected: 0 }),
+  find_duplicates: () => ({ groups: [], hiddenProtected: 0 }),
+  list_safety_rules: () => [],
+  locate_path: () => null,
+};
+
+let cb = 1;
+(window as any).__TAURI_INTERNALS__ = {
+  transformCallback: () => cb++,
+  invoke: async (cmd: string, args: any) => {
+    const h = handlers[cmd];
+    if (!h) return null; // window/shell commands: nothing to do in a browser
+    return structuredClone(h(args ?? {}));
+  },
+  metadata: { currentWindow: { label: "main" }, currentWebview: { label: "main" } },
+};

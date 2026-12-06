@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
+import { Face } from "./Face";
 import { G, Glyph } from "./Glyph";
 
 export function ToolButton({
@@ -174,12 +175,12 @@ export function PropRow({ label, children }: { label: string; children: ReactNod
   );
 }
 
-export function EmptyState({ glyph, title, children }: { glyph: string; title: string; children?: ReactNode }) {
+export function EmptyState({ glyph: _glyph, title, children }: { glyph: string; title: string; children?: ReactNode }) {
   return (
     <div className="flex h-full items-center justify-center p-6" style={{ background: "var(--pane)" }}>
       <div className="max-w-sm text-center">
-        <Glyph g={glyph} size={32} style={{ color: "var(--text-3)" }} />
-        <div className="mt-3 text-[14px]">{title}</div>
+        <Face seed={title} size={72} />
+        <div className="mt-4 text-[17px] font-bold" style={{ letterSpacing: "-0.02em" }}>{title}</div>
         {children && <div className="mt-2" style={{ color: "var(--text-2)" }}>{children}</div>}
       </div>
     </div>

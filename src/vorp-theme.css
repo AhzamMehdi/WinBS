@@ -1,0 +1,352 @@
+/*
+  VORP look, layered over the Win32 base in index.css: Inter, matte surfaces, rounded
+  cards, pill tabs and buttons, soft menus. Only tokens and component styles change;
+  the safety colours and the treemap's per-type colours keep their meaning.
+*/
+
+@import "@fontsource-variable/inter";
+
+:root {
+  --font: "Inter Variable", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  --accent-light: #2563eb;
+  --accent-dark: #3b82f6;
+  --on-accent: #ffffff;
+  --radius: 12px;
+  --radius-sm: 9px;
+
+  --chrome: #f5f5f3;
+  --pane: #ffffff;
+  --line: #ececea;
+  --line-strong: #dcdcd8;
+  --line-field: #dcdcd8;
+  --text: #161616;
+  --text-2: #5f5f5c;
+  --text-3: #9a9a96;
+  --hot: #ebebe8;
+  --hot-pressed: #e2e2de;
+  --row-hover: #f6f6f4;
+  --row-select: #e8efff;
+  --row-select-line: transparent;
+  --row-select-inactive: #f0f0ee;
+  --header-hover: #f6f6f4;
+  --control: #ffffff;
+  --control-hover: #f6f6f4;
+  --control-pressed: #ececea;
+  --menu: #ffffff;
+  --tooltip: #ffffff;
+  --shadow: 0 12px 32px rgba(0, 0, 0, 0.12), 0 0 0 1px rgba(0, 0, 0, 0.05);
+  --tab-on-bg: #161616;
+  --tab-on-fg: #ffffff;
+  --tm-gap: #ffffff;
+}
+
+:root[data-theme="dark"] {
+  --chrome: #141414;
+  --pane: #1c1c1c;
+  --line: rgba(255, 255, 255, 0.07);
+  --line-strong: rgba(255, 255, 255, 0.13);
+  --line-field: rgba(255, 255, 255, 0.13);
+  --text: #f4f4f4;
+  --text-2: rgba(255, 255, 255, 0.62);
+  --text-3: rgba(255, 255, 255, 0.4);
+  --text-disabled: rgba(255, 255, 255, 0.28);
+  --hot: rgba(255, 255, 255, 0.07);
+  --hot-pressed: rgba(255, 255, 255, 0.1);
+  --row-hover: rgba(255, 255, 255, 0.04);
+  --row-select: rgba(59, 130, 246, 0.2);
+  --row-select-line: transparent;
+  --row-select-inactive: rgba(255, 255, 255, 0.07);
+  --header-hover: rgba(255, 255, 255, 0.04);
+  --control: rgba(255, 255, 255, 0.05);
+  --control-hover: rgba(255, 255, 255, 0.09);
+  --control-pressed: rgba(255, 255, 255, 0.12);
+  --menu: #222222;
+  --tooltip: #262626;
+  --shadow: 0 16px 40px rgba(0, 0, 0, 0.5), 0 0 0 1px rgba(255, 255, 255, 0.07);
+  --tab-on-bg: #ffffff;
+  --tab-on-fg: #141414;
+  --tm-folder: #2b2b2b;
+  --tm-header: #222222;
+  --tm-gap: #1c1c1c;
+}
+
+body {
+  font: 13px/18px var(--font);
+  letter-spacing: -0.005em;
+}
+
+/* ---------- Window frame ---------- */
+.menubar {
+  height: 34px;
+  padding: 0 10px;
+  background: transparent;
+  gap: 2px;
+}
+.menubar-item {
+  height: 26px;
+  margin: 4px 0;
+  padding: 0 10px;
+  border-radius: 8px;
+  color: var(--text-2);
+}
+.menubar-item:hover,
+.menubar-item[aria-expanded="true"] {
+  color: var(--text);
+}
+
+.toolbar {
+  min-height: 46px;
+  padding: 6px 14px;
+  gap: 4px;
+  background: transparent;
+  border: none;
+}
+.tb-btn {
+  height: 32px;
+  padding: 0 12px;
+  border-radius: 10px;
+  gap: 7px;
+  font-weight: 500;
+}
+.tb-sep {
+  height: 18px;
+  opacity: 0.6;
+}
+
+.tabstrip {
+  padding: 2px 14px 10px;
+  gap: 6px;
+  background: transparent;
+  border: none;
+}
+.tab {
+  height: 32px;
+  padding: 0 15px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--control);
+  color: var(--text-2);
+  font-weight: 600;
+  transition: background 0.15s, color 0.15s, transform 0.15s;
+}
+.tab:hover {
+  color: var(--text);
+  background: var(--control-hover);
+}
+.tab[aria-selected="true"] {
+  background: var(--tab-on-bg);
+  color: var(--tab-on-fg);
+  border-color: var(--tab-on-bg);
+}
+.tab[aria-selected="true"]::after {
+  display: none;
+}
+
+main[role="tabpanel"] {
+  margin: 0 14px;
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  overflow: hidden;
+  box-shadow: 0 1px 0 rgba(0, 0, 0, 0.02);
+}
+
+.statusbar {
+  height: 34px;
+  padding: 0 18px;
+  background: transparent;
+  border: none;
+  color: var(--text-3);
+}
+
+/* ---------- Controls ---------- */
+.btn {
+  height: 32px;
+  min-width: 0;
+  padding: 0 16px;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  background: var(--control);
+  font-weight: 600;
+}
+.btn:hover:not(:disabled) {
+  background: var(--control-hover);
+}
+.btn.default {
+  background: var(--tab-on-bg);
+  color: var(--tab-on-fg);
+  border-color: var(--tab-on-bg);
+  box-shadow: none;
+}
+.btn.default:hover:not(:disabled) {
+  background: var(--tab-on-bg);
+  opacity: 0.9;
+}
+.btn.small {
+  height: 26px;
+  padding: 0 12px;
+}
+
+.field,
+.combo {
+  height: 32px;
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  background: var(--control);
+  padding: 0 10px;
+}
+.field:focus,
+.combo:focus {
+  border-color: var(--accent);
+  border-bottom-width: 1px;
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent);
+}
+
+.menu {
+  padding: 6px;
+  border-radius: 14px;
+  border: none;
+}
+.menu-item {
+  height: 30px;
+  border-radius: 8px;
+  padding: 0 10px;
+}
+
+fieldset.group {
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 12px 14px;
+}
+
+.infobar {
+  margin: 0 14px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 8px 14px;
+}
+
+.progress,
+.progress > span,
+.bar,
+.bar > span {
+  border-radius: 999px;
+}
+
+.link {
+  color: var(--accent);
+}
+
+/* ---------- Lists ---------- */
+.lv-header {
+  height: 34px;
+  border-bottom: 1px solid var(--line);
+}
+.lv-head {
+  padding: 0 12px;
+  font-weight: 600;
+  font-size: 12px;
+  color: var(--text-3);
+}
+.lv-row {
+  border-radius: 8px;
+}
+.lv-cell {
+  padding: 0 12px;
+}
+
+.pane {
+  background: var(--pane);
+}
+
+.address {
+  height: 32px;
+  border-radius: 10px;
+}
+
+/* ---------- Dialogs ---------- */
+.dialog-layer {
+  background: rgba(0, 0, 0, 0.35);
+  backdrop-filter: blur(2px);
+}
+.dialog {
+  border: 1px solid var(--line);
+  border-radius: 20px;
+}
+.dialog-title {
+  height: 46px;
+  padding-left: 20px;
+  background: transparent;
+  border-bottom: none;
+  font-weight: 700;
+  font-size: 15px;
+}
+.dialog-close {
+  width: 46px;
+  height: 46px;
+  border-radius: 0 19px 0 0;
+}
+.dialog-body {
+  padding: 4px 20px 16px;
+}
+.dialog-buttons {
+  padding: 14px 20px;
+  gap: 8px;
+  background: transparent;
+  border-top: 1px solid var(--line);
+}
+
+/* ---------- Friendly bits ---------- */
+.vorp-face {
+  display: inline-block;
+  line-height: 0;
+  border-radius: 50%;
+  animation: vorp-bob 3.2s ease-in-out infinite;
+}
+@keyframes vorp-bob {
+  0%,
+  100% {
+    transform: translateY(0) rotate(0deg);
+  }
+  50% {
+    transform: translateY(-4px) rotate(-3deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .vorp-face {
+    animation: none;
+  }
+}
+.brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-right: 8px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  color: var(--text);
+}
+
+/* Group boxes become cards with a heading inside instead of a legend on the border. */
+fieldset.group {
+  position: relative;
+  padding-top: 38px;
+  background: var(--pane);
+}
+fieldset.group > legend {
+  position: absolute;
+  top: 12px;
+  left: 14px;
+  padding: 0;
+  font-weight: 700;
+  font-size: 13px;
+  color: var(--text);
+}
+.statusbar > div,
+.statusbar > .status-slot > div {
+  border: none !important;
+}
+.lv-empty {
+  inset: 70px 0 auto 0;
+  font-size: 14px;
+  font-weight: 600;
+}

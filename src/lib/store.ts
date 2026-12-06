@@ -42,8 +42,8 @@ export interface Settings {
 }
 
 const DEFAULTS: Settings = {
-  theme: "system",
-  useWindowsAccent: true,
+  theme: "dark",
+  useWindowsAccent: false,
   decimalUnits: false,
   scanThreads: 0,
   startTab: "drives",

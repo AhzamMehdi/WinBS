@@ -37,6 +37,7 @@ import { SlotContext, properties, reveal } from "./tabs/shared";
 import { StartupTab } from "./tabs/StartupTab";
 import { pickFolderAndScan, scanTargets } from "./tabs/scanMenu";
 import { InfoBar, ProgressBar } from "./win/Controls";
+import { Face } from "./win/Face";
 import { G, Glyph } from "./win/Glyph";
 import { ContextMenuHost, MenuBar, type MenuItem, type TopMenu } from "./win/Menu";
 
@@ -267,6 +268,10 @@ function MainWindow() {
         <MenuBar menus={menus} disabled={dialog != null} />
         <div ref={setToolbar} className="toolbar" role="toolbar" aria-label="Commands" />
         <div className="tabstrip" role="tablist" aria-label="Sections">
+          <span className="brand">
+            <Face seed="winbs" size={26} bob={false} />
+            WinBS
+          </span>
           {TABS.map((t) => (
             <button key={t.id} type="button" role="tab" className="tab" aria-selected={tab === t.id} onClick={() => setTab(t.id)}>
               {t.label}
