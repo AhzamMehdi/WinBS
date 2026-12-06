@@ -2,9 +2,10 @@
 // slice changes, so scan progress (5 Hz) never re-renders the list views or treemap.
 
 import { useSyncExternalStore } from "react";
+import { listen } from "@tauri-apps/api/event";
 import { api, errorMessage } from "./api";
 import { setDecimalUnits } from "./format";
-import type { DriveInfo, InstalledApp, JunkReport, ScanEvent, ScanProgress, ScanSummary, StartupItem, SystemInfo, VorpUser } from "./types";
+import type { DriveInfo, InstalledApp, JunkReport, RemovalMode, ScanEvent, ScanProgress, ScanSummary, StartupItem, SystemInfo, VorpUser } from "./types";
 import type { MenuItem } from "../win/Menu";
 
 export type TabId = "drives" | "analyzer" | "junk" | "apps" | "startup" | "large" | "duplicates" | "empty" | "insights";
@@ -68,7 +69,14 @@ function loadSettings(): Settings {
   return { ...DEFAULTS };
 }
 
-export type DialogId = "options" | "about" | "shortcuts" | "clearHistory" | "signIn" | null;
+export type DialogId = "options" | "about" | "shortcuts" | "clearHistory" | "signIn" | "remove" | "removalLog" | null;
+
+/** The current tab's selected item. `entryId` is set for items from a saved scan. */
+export interface Selection {
+  name: string;
+  path: string;
+  entryId?: number;
+}
 
 export interface Loadable<T> {
   data: T | null;
@@ -105,11 +113,11 @@ export interface AppState {
   notice: { kind: "error" | "info"; text: string } | null;
   contextMenu: { x: number; y: number; items: MenuItem[] } | null;
   /** The item selected in the current tab, for Edit and Tools menu commands. */
-  selection: { name: string; path: string } | null;
+  selection: Selection | null;
   /** A newer WinBS found by the (signed-in only) update check. */
   update: { version: string; notes: string; installing: boolean } | null;
-  /** Waiting for the user to confirm Move to Recycle Bin. */
-  confirmRecycle: { path: string; name: string; size: number; folder: boolean } | null;
+  /** Entries the Delete dialog is asking about. */
+  removal: { entryIds: number[]; mode: RemovalMode } | null;
 }
 
 const media = window.matchMedia("(prefers-color-scheme: dark)");
@@ -139,8 +147,8 @@ let state: AppState = {
   notice: null,
   contextMenu: null,
   selection: null,
-  confirmRecycle: null,
   update: null,
+  removal: null,
 };
 
 const listeners = new Set<() => void>();
@@ -165,10 +173,28 @@ export function useApp<T>(selector: (s: AppState) => T): T {
 }
 
 /** Publish the current tab's selection; no-op when nothing changed (avoids render loops). */
-export function setSelection(sel: { name: string; path: string } | null) {
+export function setSelection(sel: Selection | null) {
   const cur = state.selection;
-  if (cur === sel || (cur && sel && cur.name === sel.name && cur.path === sel.path)) return;
+  if (cur === sel || (cur && sel && cur.name === sel.name && cur.path === sel.path && cur.entryId === sel.entryId)) return;
   setState({ selection: sel });
+}
+
+// ---------------------------------------------------------------- safe removal
+
+/** Open the Delete dialog for entries of a saved scan. Nothing is removed until it is confirmed. */
+export function requestRemoval(entryIds: number[], mode: RemovalMode = "recycle") {
+  if (entryIds.length === 0) return;
+  if (state.runningScanId != null) {
+    notify("info", "Wait for the scan to finish, then delete.");
+    return;
+  }
+  setState({ removal: { entryIds, mode }, dialog: "remove", contextMenu: null });
+}
+
+/** After a removal: reload scan totals and every view built on the scan. */
+export async function afterRemoval() {
+  await refreshScans();
+  setState({ dataVersion: state.dataVersion + 1, selection: null });
 }
 
 export function notify(kind: "error" | "info", text: string) {
@@ -265,36 +291,26 @@ async function loadInto<K extends "apps" | "startup" | "junk">(key: K, fn: () =>
 export const loadApps = () => loadInto("apps", api.installedApps);
 export const loadStartup = () => loadInto("startup", api.startupItems);
 
-/** Turn a startup app on or off (the same switch Task Manager uses; fully reversible). */
-export async function setStartupEnabled(item: StartupItem, enabled: boolean) {
-  try {
-    const updated = await api.setStartupEnabled(item.id, enabled);
-    const data = state.startup.data?.map((i) => (i.id === updated.id ? updated : i)) ?? null;
-    setState({ startup: { ...state.startup, data } });
-    notify("info", `${updated.name} ${enabled ? "will start" : "won't start"} with Windows from now on.`);
-  } catch (e) {
-    notify("error", errorMessage(e));
-  }
-}
-
-/** Move files or folders to the Recycle Bin. Saved scans still list them until a rescan. */
-export async function recycle(paths: string[], label: string) {
-  try {
-    await api.recyclePaths(paths);
-    notify("info", `Moved ${label} to the Recycle Bin. Rescan to update the map.`);
-    window.dispatchEvent(new Event("winbs:refresh"));
-    void measureJunk();
-  } catch (e) {
-    notify("error", errorMessage(e));
-  }
-}
-
 export async function uninstallApp(app: InstalledApp) {
   try {
     await api.uninstallApp(app.id);
     notify("info", `${app.name}'s uninstaller is open. Follow its steps, then refresh the list.`);
   } catch (e) {
     notify("error", errorMessage(e));
+  }
+}
+
+/** Turn a startup app on or off. Returns false (and shows why) if Windows or WinBS refused. */
+export async function setStartupEnabled(item: StartupItem, enabled: boolean, acknowledgeReview = false) {
+  try {
+    const updated = await api.setStartupEnabled(item.id, enabled, acknowledgeReview);
+    const data = state.startup.data?.map((i) => (i.id === updated.id ? updated : i)) ?? null;
+    setState({ startup: { ...state.startup, data } });
+    notify("info", enabled ? `${updated.name} will start with Windows.` : `${updated.name} won't start with Windows anymore. You can enable it again here or in Task Manager.`);
+    return true;
+  } catch (e) {
+    notify("error", errorMessage(e));
+    return false;
   }
 }
 export function measureJunk() {
@@ -369,6 +385,11 @@ export async function initApp() {
     notify("error", errorMessage(e));
   }
   await Promise.all([refreshDrives(), refreshScans()]);
+  listenForExplorerScans();
+  api
+    .takeLaunchScan()
+    .then((path) => path && scanFromExplorer(path))
+    .catch(() => undefined);
   // Read-only background inventory for the Drives tab.
   void loadApps();
   api
@@ -378,6 +399,27 @@ export async function initApp() {
 }
 
 // ---------------------------------------------------------------- scanning
+
+/** "Scan with WinBS" from File Explorer's right-click menu (src-tauri/src/launch.rs). */
+function scanFromExplorer(path: string) {
+  setTab("analyzer");
+  if (state.runningScanId != null) {
+    notify("info", `A scan is already running. Stop it or wait for it to finish, then scan ${path}.`);
+    return;
+  }
+  void startScan(path);
+}
+
+let explorerListening = false;
+
+/** Later "Scan with WinBS" clicks while WinBS is open arrive as an event. */
+function listenForExplorerScans() {
+  if (explorerListening) return;
+  explorerListening = true;
+  listen<string>("scan-request", (e) => scanFromExplorer(e.payload)).catch(() => {
+    explorerListening = false;
+  });
+}
 
 let pollTimer: number | undefined;
 

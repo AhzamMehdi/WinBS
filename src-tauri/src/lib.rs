@@ -1,6 +1,8 @@
 mod actions;
 mod apps;
 mod categories;
+mod clean;
+mod cmd_removal;
 mod cmd_system;
 mod cmd_tools;
 mod commands;
@@ -8,8 +10,10 @@ mod db;
 mod dupes;
 mod error;
 mod junk;
+mod launch;
 mod model;
 mod platform;
+mod removal;
 mod safety;
 mod scan;
 mod shell;
@@ -22,7 +26,7 @@ mod winreg;
 
 use std::sync::Mutex;
 
-use tauri::Manager;
+use tauri::{Emitter, Manager};
 use tracing_subscriber::EnvFilter;
 
 fn init_logging(log_dir: Option<std::path::PathBuf>) {
@@ -44,11 +48,23 @@ fn init_logging(log_dir: Option<std::path::PathBuf>) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let args = launch::args();
+    launch::wait_for_previous(args.get(1..).unwrap_or_default());
+    let launch_scan = launch::scan_request(args.get(1..).unwrap_or_default());
     tauri::Builder::default()
+        // First: a second launch hands its arguments to the open window and exits here,
+        // before anything else starts.
+        .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+            cmd_system::bring_to_front(app);
+            if let Some(path) = launch::scan_request(argv.get(1..).unwrap_or_default()) {
+                tracing::info!(%path, "scan requested from File Explorer");
+                let _ = app.emit(launch::SCAN_EVENT, path);
+            }
+        }))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(update::UpdateState::default())
-        .setup(|app| {
+        .setup(move |app| {
             let log_dir = app.path().app_log_dir().ok();
             init_logging(log_dir.clone());
             let data_dir = app.path().app_data_dir()?;
@@ -58,6 +74,10 @@ pub fn run() {
             tracing::info!(db = %db_path.display(), elevated, version = env!("CARGO_PKG_VERSION"), "WinBS started");
             app.manage(commands::AppState::new(db_path, log_dir, elevated));
             app.manage(vorp::VorpState::load(data_dir.join("vorp-session.bin")));
+            if let Some(path) = &launch_scan {
+                tracing::info!(%path, "started to scan a folder from File Explorer");
+            }
+            app.manage(launch::LaunchScan(Mutex::new(launch_scan)));
             cmd_system::show_window_fallback(app.handle());
             Ok(())
         })
@@ -96,11 +116,9 @@ pub fn run() {
             cmd_system::clear_scan_history,
             cmd_system::get_system_details,
             cmd_system::get_accent_palette,
+            cmd_system::take_launch_scan,
             cmd_tools::list_installed_apps,
             cmd_tools::list_startup_items,
-            cmd_tools::set_startup_enabled,
-            cmd_tools::clean_junk,
-            cmd_tools::recycle_paths,
             cmd_tools::uninstall_app,
             cmd_tools::get_junk_report,
             cmd_tools::measure_junk,
@@ -112,6 +130,12 @@ pub fn run() {
             cmd_tools::get_insights,
             cmd_tools::list_safety_rules,
             cmd_tools::locate_path,
+            cmd_removal::plan_removal,
+            cmd_removal::remove_entries,
+            cmd_removal::get_removal_log,
+            cmd_removal::clean_junk,
+            cmd_removal::cancel_junk_clean,
+            cmd_removal::set_startup_enabled,
         ])
         .run(tauri::generate_context!())
         .expect("error while running WinBS");

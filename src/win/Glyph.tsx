@@ -81,7 +81,7 @@ export function SafetyNote({ level, reason }: { level: SafetyLevel; reason: stri
       <SafetyIndicator level={level} />
       <div className="mt-1">{reason}</div>
       <div className="mt-1" style={{ color: "var(--text-2)" }}>
-        Rule-based guidance from known Windows locations, not a guarantee. WinBS does not remove files.
+        Rule-based guidance from known Windows locations, not a guarantee. WinBS never removes or disables anything rated Protected.
       </div>
     </div>
   );

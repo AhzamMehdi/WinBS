@@ -1,14 +1,31 @@
 //! Programs that start with Windows (registry Run keys and Startup folders), with the
-//! enabled/disabled state Task Manager stores under `StartupApproved`. `set_enabled`
-//! flips that state exactly as Task Manager does, so it is fully reversible: the Run
-//! entry or shortcut itself is never touched.
+//! enabled/disabled state Task Manager stores under `StartupApproved`.
+//!
+//! `set_enabled` changes that state the way Task Manager does: it writes one
+//! `StartupApproved` value and never touches the Run key, the shortcut or the program, so
+//! a change is always reversible here or in Task Manager.
 
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
 use crate::apps::AppSafety;
+use crate::error::{AppError, AppResult};
 use crate::safety::SafetyLevel;
+
+#[cfg(windows)]
+const APPROVED: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved";
+
+/// Where Task Manager keeps an entry's enabled state.
+#[derive(Debug, Clone)]
+struct Approval {
+    /// HKLM (true) or HKCU.
+    all_users: bool,
+    /// Subkey of `StartupApproved`: Run, Run32 or StartupFolder.
+    sub: &'static str,
+    /// The Run value's name, or the Startup folder file's full name.
+    value: String,
+}
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -27,9 +44,34 @@ pub struct StartupItem {
     pub source: String,
     pub location: String,
     pub safety: AppSafety,
-    /// Where the enabled state lives: (all users?, StartupApproved subkey, value name).
+    /// None for RunOnce entries.
     #[serde(skip)]
-    pub approval: Option<(bool, &'static str, String)>,
+    approval: Option<Approval>,
+}
+
+/// Task Manager's `StartupApproved` data: an even first byte (02, 06) means enabled, an
+/// odd one (03, 07) disabled. No value at all means enabled.
+fn approved_enabled(data: &[u8]) -> bool {
+    data.first().is_none_or(|b| b & 1 == 0)
+}
+
+/// The 12 bytes Task Manager writes: 02 and zeros to enable; 03, three zeros and the
+/// FILETIME of the change to disable.
+fn approved_data(enabled: bool, filetime: u64) -> [u8; 12] {
+    let mut data = [0u8; 12];
+    if enabled {
+        data[0] = 2;
+    } else {
+        data[0] = 3;
+        data[4..].copy_from_slice(&filetime.to_le_bytes());
+    }
+    data
+}
+
+fn filetime_now() -> u64 {
+    const UNIX_EPOCH_AS_FILETIME: u64 = 116_444_736_000_000_000;
+    let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+    UNIX_EPOCH_AS_FILETIME + since.as_secs() * 10_000_000 + u64::from(since.subsec_nanos() / 100)
 }
 
 /// Find the executable in a command line such as `"C:\a b\x.exe" --flag` or `C:\a b\x.exe -y`.
@@ -201,22 +243,21 @@ pub fn list() -> Vec<StartupItem> {
 
     const RUN: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Run";
     const RUN_ONCE: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\RunOnce";
-    const APPROVED: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved";
 
     let approved = |hive: Hive, sub: &str, name: &str| -> Option<bool> {
         let key = Key::open(hive, &format!(r"{APPROVED}\{sub}"), View::Native)?;
-        let data = key.binary(name)?;
-        Some(data.first().is_none_or(|b| b & 1 == 0))
+        Some(approved_enabled(&key.binary(name)?))
     };
+    let approval = |hive: Hive, sub: &'static str, value: &str| Approval { all_users: hive == Hive::LocalMachine, sub, value: value.to_string() };
     let mut items = Vec::new();
     let mut push = |entry_name: String,
                     command: String,
                     target: Option<PathBuf>,
+                    approval: Option<Approval>,
                     enabled: Option<bool>,
                     scope: &str,
                     source: &str,
-                    location: String,
-                    approval: Option<(bool, &'static str, String)>| {
+                    location: String| {
         let exists = target.as_ref().is_some_and(|t| t.is_file());
         let (publisher, description) = target.as_ref().filter(|_| exists).map(|t| version_strings(t)).unwrap_or((None, None));
         let safety = classify(&entry_name, publisher.as_deref(), target.as_deref(), exists);
@@ -258,8 +299,8 @@ pub fn list() -> Vec<StartupItem> {
             }
             let target = executable_of(&command, |p| p.is_file());
             let enabled = approved_sub.map(|sub| approved(hive, sub, &name).unwrap_or(true));
-            let approval = approved_sub.map(|sub| (hive == Hive::LocalMachine, sub, name.clone()));
-            push(name, command, target, enabled, scope, source, location.clone(), approval);
+            let appr = approved_sub.map(|sub| approval(hive, sub, &name));
+            push(name, command, target, appr, enabled, scope, source, location.clone());
         }
     }
 
@@ -284,9 +325,9 @@ pub fn list() -> Vec<StartupItem> {
                 (Some(entry.path()), entry.path().to_string_lossy().into_owned())
             };
             let enabled = Some(approved(hive, "StartupFolder", &file_name).unwrap_or(true));
+            let appr = Some(approval(hive, "StartupFolder", &file_name));
             let display = file_name.rsplit_once('.').map(|(n, _)| n.to_string()).unwrap_or(file_name.clone());
-            let approval = Some((hive == Hive::LocalMachine, "StartupFolder", file_name.clone()));
-            push(display, command, target, enabled, scope, "Startup folder", dir.to_string_lossy().into_owned(), approval);
+            push(display, command, target, appr, enabled, scope, "Startup folder", dir.to_string_lossy().into_owned());
         }
     }
     items.sort_by_key(|i| i.name.to_lowercase());
@@ -298,65 +339,66 @@ pub fn list() -> Vec<StartupItem> {
     Vec::new()
 }
 
-/// The StartupApproved value Task Manager writes: 02 = enabled; 03 + the time it was
-/// turned off = disabled.
-pub fn approved_value(enabled: bool, now_filetime: u64) -> [u8; 12] {
-    let mut v = [0u8; 12];
-    v[0] = if enabled { 0x02 } else { 0x03 };
-    if !enabled {
-        v[4..].copy_from_slice(&now_filetime.to_le_bytes());
-    }
-    v
+fn find(id: &str) -> AppResult<StartupItem> {
+    list()
+        .into_iter()
+        .find(|i| i.id == id)
+        .ok_or_else(|| AppError::InvalidInput("This startup app is no longer registered. Refresh the list, then try again.".into()))
 }
 
-/// Turn a startup app on or off. The item is looked up again from Windows by id, so the
-/// UI can't point this at anything else.
-#[cfg(windows)]
-pub fn set_enabled(id: &str, enabled: bool) -> crate::error::AppResult<StartupItem> {
-    use crate::error::AppError;
-    use crate::winreg::Hive;
-
-    let item = list().into_iter().find(|i| i.id == id).ok_or_else(|| AppError::NotFound("That startup app is no longer there. Refresh the list.".into()))?;
-    let Some((machine, sub, value)) = item.approval.clone() else {
-        return Err(AppError::InvalidInput("Run-once entries can't be turned on or off; Windows removes them after they run.".into()));
+/// Enable or disable a startup app as Task Manager does. Protected apps are never
+/// disabled, and Review apps only when `acknowledge_review` is set; enabling is always
+/// allowed. Returns the app as Windows now reports it.
+pub fn set_enabled(id: &str, enabled: bool, acknowledge_review: bool) -> AppResult<StartupItem> {
+    let item = find(id)?;
+    let Some(approval) = item.approval.clone() else {
+        return Err(AppError::InvalidInput("Run-once entries start only once, at the next sign-in, and can't be enabled or disabled.".into()));
     };
-    if !enabled && item.safety.level == SafetyLevel::Protected {
-        return Err(AppError::InvalidInput(format!("WinBS won't disable this. {}", item.safety.reason)));
+    if item.enabled == Some(enabled) {
+        return Ok(item);
     }
-    // 100-ns intervals since 1601, as Windows stores times.
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64 / 100).unwrap_or(0) + 116_444_736_000_000_000;
-    let path = format!(r"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\{sub}");
-    let hive = if machine { Hive::LocalMachine } else { Hive::CurrentUser };
-    crate::winreg::set_binary(hive, &path, &value, &approved_value(enabled, now)).map_err(|code| {
-        if code == 5 {
-            AppError::InvalidInput("This one starts for every user on the PC. Use File > Restart as administrator, then try again.".into())
-        } else {
-            AppError::Io(std::io::Error::from_raw_os_error(code as i32))
+    if !enabled {
+        match item.safety.level {
+            SafetyLevel::Protected => {
+                return Err(AppError::InvalidInput(format!("WinBS doesn't disable this app. {}", item.safety.reason)));
+            }
+            SafetyLevel::Review if !acknowledge_review => {
+                return Err(AppError::InvalidInput("Confirm that you've checked this app before disabling it.".into()));
+            }
+            _ => {}
         }
-    })?;
-    tracing::info!(name = %item.name, enabled, "changed startup app");
-    list().into_iter().find(|i| i.id == id).ok_or_else(|| AppError::NotFound("That startup app is no longer there.".into()))
+    }
+    write_approval(&approval, enabled)?;
+    let updated = find(id)?;
+    if updated.enabled != Some(enabled) {
+        return Err(AppError::Internal("Windows accepted the change, but the app still shows its old state.".into()));
+    }
+    tracing::info!(id, enabled, "startup app changed");
+    Ok(updated)
+}
+
+#[cfg(windows)]
+fn write_approval(a: &Approval, enabled: bool) -> AppResult<()> {
+    use crate::winreg::{self, Hive, View};
+    let hive = if a.all_users { Hive::LocalMachine } else { Hive::CurrentUser };
+    let data = approved_data(enabled, filetime_now());
+    match winreg::set_binary(hive, &format!(r"{APPROVED}\{}", a.sub), View::Native, &a.value, &data) {
+        Ok(()) => Ok(()),
+        Err(5) => Err(AppError::InvalidInput(
+            "Apps that start for all users can only be changed with administrator rights. Choose File > Restart as administrator, then try again.".into(),
+        )),
+        Err(code) => Err(AppError::Internal(format!("Windows did not accept the change (error {code})."))),
+    }
 }
 
 #[cfg(not(windows))]
-pub fn set_enabled(_id: &str, _enabled: bool) -> crate::error::AppResult<StartupItem> {
-    Err(crate::error::AppError::InvalidInput("Only available on Windows.".into()))
+fn write_approval(_: &Approval, _: bool) -> AppResult<()> {
+    Err(AppError::InvalidInput("Startup apps can only be changed on Windows.".into()))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn approved_values_match_task_manager() {
-        assert_eq!(approved_value(true, 123), [2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
-        let off = approved_value(false, 0x0102030405060708);
-        assert_eq!(off[0], 3);
-        assert_eq!(&off[4..], &0x0102030405060708u64.to_le_bytes());
-        // The reader treats an even first byte as enabled.
-        assert_eq!(approved_value(true, 0)[0] & 1, 0);
-        assert_eq!(off[0] & 1, 1);
-    }
 
     #[test]
     fn executable_extraction() {
@@ -365,6 +407,22 @@ mod tests {
         let exists = |p: &Path| p == Path::new(r"C:\Program Files\App\app.exe");
         assert_eq!(executable_of(r"C:\Program Files\App\app.exe -silent", exists), Some(PathBuf::from(r"C:\Program Files\App\app.exe")));
         assert_eq!(executable_of(r"C:\Program Files\App\app -silent", exists), Some(PathBuf::from(r"C:\Program Files\App\app.exe")));
+    }
+
+    #[test]
+    fn startup_approved_data_matches_task_manager() {
+        let on = approved_data(true, 0x0102_0304_0506_0708);
+        assert_eq!(on, [2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        let off = approved_data(false, 0x0102_0304_0506_0708);
+        assert_eq!(off, [3, 0, 0, 0, 8, 7, 6, 5, 4, 3, 2, 1]);
+        assert!(approved_enabled(&on));
+        assert!(!approved_enabled(&off));
+        // Values Windows itself writes, and a missing value.
+        assert!(approved_enabled(&[6, 0, 0, 0]));
+        assert!(!approved_enabled(&[7, 0, 0, 0]));
+        assert!(approved_enabled(&[]));
+        // A recent FILETIME (after 2020) for the disable stamp.
+        assert!(filetime_now() > 132_223_104_000_000_000);
     }
 
     #[cfg(windows)]

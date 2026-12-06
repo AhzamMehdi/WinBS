@@ -1,5 +1,5 @@
-//! Minimal Windows registry access. The only write is `set_binary`, used to turn startup
-//! apps on and off the way Task Manager does.
+//! Minimal Windows registry access. Reading is general; the one write is `set_binary`,
+//! which `startup::set_enabled` uses for the `StartupApproved` values Task Manager writes.
 
 #![cfg(windows)]
 
@@ -12,35 +12,6 @@ use windows_sys::Win32::System::Registry::{
     REG_DWORD, REG_EXPAND_SZ, REG_OPTION_NON_VOLATILE, REG_QWORD, REG_SZ, RegCloseKey, RegCreateKeyExW, RegEnumKeyExW,
     RegEnumValueW, RegOpenKeyExW, RegQueryInfoKeyW, RegQueryValueExW, RegSetValueExW,
 };
-
-/// Write a REG_BINARY value, creating the key if needed (64-bit view). Err holds the
-/// Win32 error code (5 = access denied).
-pub fn set_binary(hive: Hive, path: &str, name: &str, data: &[u8]) -> Result<(), u32> {
-    let mut key: HKEY = std::ptr::null_mut();
-    let wp = wide(path);
-    // SAFETY: valid NUL-terminated path; out pointer for the created/opened key.
-    let rc = unsafe {
-        RegCreateKeyExW(
-            hive.handle(),
-            wp.as_ptr(),
-            0,
-            std::ptr::null(),
-            REG_OPTION_NON_VOLATILE,
-            KEY_SET_VALUE | KEY_WOW64_64KEY,
-            std::ptr::null(),
-            &mut key,
-            std::ptr::null_mut(),
-        )
-    };
-    if rc != ERROR_SUCCESS {
-        return Err(rc);
-    }
-    let _guard = Key(key);
-    let wn = wide(name);
-    // SAFETY: open key, NUL-terminated value name, `data.len()` readable bytes.
-    let rc = unsafe { RegSetValueExW(key, wn.as_ptr(), 0, REG_BINARY, data.as_ptr(), data.len() as u32) };
-    if rc == ERROR_SUCCESS { Ok(()) } else { Err(rc) }
-}
 
 pub fn wide(s: &str) -> Vec<u16> {
     OsStr::new(s).encode_wide().chain(std::iter::once(0)).collect()
@@ -103,11 +74,7 @@ impl Key {
     }
 
     fn open_from(parent: HKEY, path: &str, view: View) -> Option<Key> {
-        let flags = KEY_READ
-            | match view {
-                View::Native => KEY_WOW64_64KEY,
-                View::Wow64_32 => KEY_WOW64_32KEY,
-            };
+        let flags = KEY_READ | view_flag(view);
         let mut out: HKEY = std::ptr::null_mut();
         let w = wide(path);
         // SAFETY: valid NUL-terminated path and out pointer.
@@ -270,6 +237,43 @@ impl Key {
     }
 }
 
+fn view_flag(view: View) -> u32 {
+    match view {
+        View::Native => KEY_WOW64_64KEY,
+        View::Wow64_32 => KEY_WOW64_32KEY,
+    }
+}
+
+/// Write a REG_BINARY value, creating the key if it does not exist yet. Returns the
+/// Win32 error code on failure (5 = access denied, e.g. HKLM without elevation).
+pub fn set_binary(hive: Hive, path: &str, view: View, name: &str, data: &[u8]) -> Result<(), u32> {
+    let mut key: HKEY = std::ptr::null_mut();
+    let wpath = wide(path);
+    // SAFETY: valid NUL-terminated path; class, security attributes and disposition are optional.
+    let rc = unsafe {
+        RegCreateKeyExW(
+            hive.handle(),
+            wpath.as_ptr(),
+            0,
+            std::ptr::null(),
+            REG_OPTION_NON_VOLATILE,
+            KEY_SET_VALUE | view_flag(view),
+            std::ptr::null(),
+            &mut key,
+            std::ptr::null_mut(),
+        )
+    };
+    if rc != ERROR_SUCCESS {
+        return Err(rc);
+    }
+    let key = Key(key);
+    let wname = wide(name);
+    let len = u32::try_from(data.len()).map_err(|_| 87u32)?; // ERROR_INVALID_PARAMETER
+    // SAFETY: `data` holds `len` bytes; the key is open with KEY_SET_VALUE.
+    let rc = unsafe { RegSetValueExW(key.0, wname.as_ptr(), 0, REG_BINARY, data.as_ptr(), len) };
+    if rc == ERROR_SUCCESS { Ok(()) } else { Err(rc) }
+}
+
 fn decode(kind: u32, data: Vec<u8>) -> Option<Value> {
     match kind {
         k if k == REG_SZ || k == REG_EXPAND_SZ => {
@@ -323,6 +327,23 @@ mod tests {
         let key = Key::open(Hive::LocalMachine, r"SOFTWARE\Microsoft\Windows NT\CurrentVersion", View::Native).unwrap();
         assert!(key.string("CurrentBuild").is_some());
         assert!(key.last_write_ms().is_some());
+    }
+
+    #[test]
+    fn writes_binary_values_and_creates_the_key() {
+        use windows_sys::Win32::System::Registry::RegDeleteTreeW;
+        let path = format!(r"Software\WinBS-test-{}", std::process::id());
+        let sub = format!(r"{path}\created\by\write");
+        set_binary(Hive::CurrentUser, &sub, View::Native, "value", &[3, 0, 0, 0, 1, 2]).unwrap();
+        let read = Key::open(Hive::CurrentUser, &sub, View::Native).and_then(|k| k.binary("value"));
+        set_binary(Hive::CurrentUser, &sub, View::Native, "value", &[2]).unwrap();
+        let overwritten = Key::open(Hive::CurrentUser, &sub, View::Native).and_then(|k| k.binary("value"));
+        let w = wide(&path);
+        // SAFETY: deletes only the test key created above.
+        unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, w.as_ptr()) };
+        assert_eq!(read.as_deref(), Some(&[3u8, 0, 0, 0, 1, 2][..]));
+        assert_eq!(overwritten.as_deref(), Some(&[2u8][..]));
+        assert!(Key::open(Hive::CurrentUser, &path, View::Native).is_none());
     }
 
     #[test]

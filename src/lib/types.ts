@@ -247,17 +247,36 @@ export interface JunkCategory {
   locations: JunkLocation[];
 }
 
-export interface CleanResult {
-  files: number;
-  bytes: number;
-  /** Files left alone: in use, read-only, too recent, or not ours to delete. */
-  skipped: number;
-}
-
 export interface JunkReport {
   categories: JunkCategory[];
   measuredAtMs: number;
   elapsedMs: number;
+}
+
+// Junk cleaning (src-tauri/src/clean.rs).
+
+export interface CleanedLocation {
+  categoryId: string;
+  label: string;
+  /** Empty for the Recycle Bin. */
+  path: string;
+  outcome: Outcome;
+  filesRemoved: number;
+  bytesFreed: number;
+  message: string | null;
+}
+
+export interface CleanReport {
+  locations: CleanedLocation[];
+  filesRemoved: number;
+  bytesFreed: number;
+  cancelled: boolean;
+}
+
+export interface CleanProgress {
+  label: string;
+  filesRemoved: number;
+  bytesFreed: number;
 }
 
 export interface DuplicateGroup {
@@ -317,3 +336,55 @@ export type IconRequest =
   | { kind: "drive"; value: string; large?: boolean }
   | { kind: "file"; value: string; large?: boolean }
   | { kind: "location"; value: string; large?: boolean };
+
+// Safe removal (src-tauri/src/removal.rs).
+
+export type RemovalMode = "recycle" | "permanent";
+/** ready: will be removed; review: needs confirmation; blocked: never; gone: already deleted. */
+export type Verdict = "ready" | "review" | "blocked" | "gone";
+
+export interface PlannedItem {
+  entryId: number;
+  name: string;
+  path: string;
+  kind: EntryKind;
+  size: number;
+  fileCount: number;
+  safety: Safety;
+  verdict: Verdict;
+  reason: string | null;
+}
+
+export interface RemovalPlan {
+  scanId: number;
+  items: PlannedItem[];
+  /** Bytes in ready and review items. */
+  bytes: number;
+}
+
+export type Outcome = "removed" | "partial" | "skipped" | "failed";
+
+export interface ItemResult {
+  entryId: number;
+  name: string;
+  path: string;
+  outcome: Outcome;
+  bytesFreed: number;
+  message: string | null;
+}
+
+export interface RemovalReport {
+  mode: RemovalMode;
+  results: ItemResult[];
+  bytesFreed: number;
+}
+
+export interface RemovalLogEntry {
+  atMs: number;
+  path: string;
+  kind: EntryKind;
+  bytes: number;
+  mode: RemovalMode;
+  outcome: Outcome;
+  message: string | null;
+}

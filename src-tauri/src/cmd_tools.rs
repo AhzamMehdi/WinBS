@@ -1,5 +1,6 @@
-//! Commands for the tools: installed apps, startup items, junk measurement and
-//! cleaning, analyses over saved scans, and the actions the user asks for.
+//! Commands for the tools: installed apps (and starting an app's uninstaller), startup
+//! items, junk measurement, and analyses over saved scans. Cleaning junk and turning
+//! startup apps on or off are in `cmd_removal`.
 
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
@@ -69,42 +70,7 @@ pub async fn measure_junk(state: State<'_, AppState>) -> AppResult<JunkReport> {
     Ok(report)
 }
 
-#[tauri::command]
-pub async fn set_startup_enabled(id: String, enabled: bool) -> AppResult<StartupItem> {
-    blocking(move || startup::set_enabled(&id, enabled)).await
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CleanOutcome {
-    pub result: junk::CleanResult,
-    pub report: JunkReport,
-}
-
-/// Clean the chosen junk categories, then measure again so the list is current.
-#[tauri::command]
-pub async fn clean_junk(state: State<'_, AppState>, ids: Vec<String>) -> AppResult<CleanOutcome> {
-    if state.junk_busy.swap(true, Ordering::SeqCst) {
-        return Err(AppError::InvalidInput("Junk is already being measured or cleaned.".into()));
-    }
-    let result = blocking(move || {
-        let result = junk::clean(&ids);
-        Ok(CleanOutcome { result, report: junk::measure() })
-    })
-    .await;
-    state.junk_busy.store(false, Ordering::SeqCst);
-    let outcome = result?;
-    if let Ok(mut j) = state.junk.lock() {
-        *j = Some(outcome.report.clone());
-    }
-    Ok(outcome)
-}
-
-#[tauri::command]
-pub async fn recycle_paths(paths: Vec<String>) -> AppResult<usize> {
-    blocking(move || crate::actions::recycle(&paths)).await
-}
-
+/// Start an installed app's own uninstaller.
 #[tauri::command]
 pub async fn uninstall_app(id: String) -> AppResult<()> {
     blocking(move || crate::actions::uninstall(&id)).await

@@ -186,7 +186,7 @@ pub enum WalkError {
     WriterGone,
 }
 
-fn timestamps(md: &fs::Metadata) -> (Option<i64>, Option<i64>, u32) {
+pub(crate) fn timestamps(md: &fs::Metadata) -> (Option<i64>, Option<i64>, u32) {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;

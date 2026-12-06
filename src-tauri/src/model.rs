@@ -11,6 +11,8 @@ pub mod attr {
     pub const SYSTEM: u32 = 0x4;
     #[cfg_attr(windows, allow(dead_code))]
     pub const DIRECTORY: u32 = 0x10;
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub const REPARSE_POINT: u32 = 0x400;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]

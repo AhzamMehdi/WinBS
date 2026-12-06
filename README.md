@@ -1,20 +1,18 @@
-# WinBS
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/brand/winbs-lockup-dark.svg">
+    <img alt="WinBS" src="docs/brand/winbs-lockup.svg" height="64">
+  </picture>
+</h1>
 
 Filesystem intelligence and storage analysis for Windows 10/11.
 Built with Rust + Tauri 2 + React + TypeScript + d3-hierarchy.
 
-Scanning only ever reads. WinBS changes something only when you ask it to, and every
-change goes through the safety rules first:
-
-| Action | What it does | Undo |
-| --- | --- | --- |
-| Startup > Enable / Disable | Flips the `StartupApproved` switch, exactly like Task Manager. The Run entry or shortcut is untouched. Protected items (security software, Windows components) can't be disabled. | Enable it again |
-| Junk Cleaner > Clean | Deletes files inside the known junk locations only. Never follows links or junctions, skips files in use, read-only files, protected locations and temp files under a day old; removes emptied subfolders but never the location itself. Recycle Bin is emptied with `SHEmptyRecycleBin`. | None: it's junk |
-| Move to Recycle Bin (any file or folder from a scan) | `SHFileOperation` with undo, after a confirmation. Protected paths and whole drives are refused. Drives without a Recycle Bin get Windows' own "delete permanently?" prompt. | Restore from the Recycle Bin |
-| Installed Apps > Uninstall | Starts the app's own registered uninstaller (looked up again by id). Protected apps are refused. | Reinstall |
-
-Changes for all users (machine-wide startup entries, Windows caches) need File > Restart as
-administrator.
+**WinBS changes nothing unless you ask.** It reads file information, the registry and the
+shell. It changes things in four ways, each only when you ask: deleting files and folders
+you pick from a scan (safe removal), cleaning junk (Junk Cleaner), turning a startup
+app on or off (Startup), and starting an installed app's own uninstaller (Installed Apps >
+Uninstall; the app is looked up again by id, and Protected apps are refused).
 
 ## VORP account
 
@@ -42,6 +40,10 @@ A traditional Windows desktop layout, following Microsoft's Win32 guidelines (Se
 - Tools > Options is a property sheet (General, Appearance, Safety and privacy) with
   OK/Cancel/Apply; Help has keyboard shortcuts and About.
 - Light, dark or system theme; optional Windows accent colour; binary or decimal units.
+- **Scan with WinBS** in File Explorer's right-click menu for folders, the empty space in
+  a folder, and drives (on Windows 11, under "Show more options"). The installer adds it
+  and the uninstaller removes it (`src-tauri/windows/hooks.nsh`). It starts WinBS with
+  `--scan <folder>`; if WinBS is already open, that window scans the folder instead.
 
 ### Tabs
 
@@ -49,9 +51,9 @@ A traditional Windows desktop layout, following Microsoft's Win32 guidelines (Se
 | --- | --- | --- |
 | Drives | Capacity, free space, apps and junk at a glance | Win32 volume APIs |
 | Disk Analyzer | Tree list over a treemap, address bar, details pane, search | Scan database |
-| Junk Cleaner | Temp files, Windows/browser/app caches, thumbnails, logs, Recycle Bin; cleans them | Walk of known locations, `SHQueryRecycleBin` |
+| Junk Cleaner | Temp files, Windows/browser/app caches, thumbnails, logs, Recycle Bin; Clean deletes them | Walk of known locations, `SHQueryRecycleBin`, `SHEmptyRecycleBin` |
 | Installed Apps | Name, publisher, install date, size, version, safety | Uninstall registry keys (+ measured folder size from scans) |
-| Startup | Startup apps with the enabled state Task Manager uses | Run keys, Startup folders, `StartupApproved` |
+| Startup | Startup apps with the enabled state Task Manager uses; Enable/Disable | Run keys, Startup folders, `StartupApproved` |
 | Large Files | Largest files by size and type | Scan database |
 | Duplicates | Same-size candidates, verified byte for byte on request | Scan database + read-only file comparison |
 | Empty Folders | Topmost folders with no files or links anywhere inside | Scan database |
@@ -64,6 +66,57 @@ Every file, folder, app and startup entry gets a rule-based rating: **Generally 
 only (e.g. `%TEMP%`, browser cache folders, `C:\Windows`, `pagefile.sys`); names alone are
 never trusted, and anything unrecognised is "Review first". Red, yellow and green are
 reserved for these ratings and are not used for anything else.
+
+## Safe removal
+
+Delete (Del) or Delete permanently (Shift+Del) on any item from a scan opens a dialog that
+shows, item by item, what will happen and why. `src-tauri/src/removal.rs` is the only code
+that changes files, and it re-plans every request from the scan database:
+
+- **Protected** items are never removed. **Review first** items are removed only after you
+  tick a confirmation. Links and junctions, the scanned folder itself, and anything the
+  scan could not fully read are left alone.
+- Each item is checked again just before removal. A file must have the same size and
+  modified time as in the scan. A folder is walked again (links inside are never followed)
+  and must hold the same bytes, files and folders, with nothing created or modified since
+  the scan finished. Anything that changed is skipped: rescan and try again.
+- The Recycle Bin is the default. If Windows can't recycle an item (too large, or no
+  Recycle Bin on that drive), Windows asks before deleting it permanently.
+- The scan is updated in place: removed rows go, and every parent folder's size, counts
+  and per-type bytes shrink, so the treemap and lists update without a rescan.
+- Every attempt and its outcome is kept in File > Removal history, which clearing scan
+  history does not erase.
+
+## Junk cleaning
+
+Junk Cleaner > Clean lists every location it will empty, with its rating, before anything
+is deleted. `src-tauri/src/clean.rs` takes category ids only and works out the locations
+again from the same list the measurement uses:
+
+- **Protected** locations are never cleaned. **Review first** locations (Windows Update
+  downloads, Windows logs, developer package caches, the Recycle Bin) are cleaned only if
+  you tick "Also clean" in the dialog.
+- Only what is inside a location is deleted, never the folder itself. A location whose path
+  looks wrong (a drive root, a profile or Windows folder, or a `TEMP` variable that doesn't
+  point at a temp folder) is left alone.
+- Links and junctions are left alone and never followed. Files in use are skipped.
+  Temporary files created or changed in the last 24 hours are kept, because running apps
+  may still need them.
+- Junk is deleted permanently, not moved to the Recycle Bin, where it would still take the
+  same space. The Recycle Bin itself is emptied through Windows (`SHEmptyRecycleBin`).
+- Every location's outcome goes into File > Removal history. Saved scans are not updated;
+  rescan to see the freed space in Disk Analyzer.
+
+## Startup apps
+
+Enable and Disable on the Startup tab change the same `StartupApproved` value Task Manager
+writes (`02` enabled; `03` plus the time when disabled). The Run key, shortcut and program
+are never touched, so every change can be undone here or in Task Manager. Protected apps
+(Windows components, security software) are never disabled; Review first apps (hardware
+utilities, apps whose program is missing) need a confirmation. Apps that start for all
+users are registered under HKLM, so changing them needs File > Restart as administrator.
+RunOnce entries have no enabled state and can't be changed. `winreg::set_binary` is the
+only registry write in WinBS.
 
 ## Treemap colours
 
@@ -95,6 +148,12 @@ cd src-tauri && cargo test
 > On machines low on memory, build with `CARGO_BUILD_JOBS=1` or `2`. Errors such as
 > `memory allocation ... failed` or `invalid metadata files` mean the build ran out of memory.
 
+The app icon and logo are drawn by `scripts/icons.py` (needs Python with Pillow and fontTools,
+and Chrome or Edge). `python scripts/icons.py` rewrites `src-tauri/icons/` (including the
+installer's header and sidebar bitmaps), the logo PNGs in `public/` and the files in
+`docs/brand/`. GitHub has no API for the repository's social preview: upload
+`docs/brand/social-preview.png` under Settings > General > Social preview.
+
 Opt-in real-world scan check (read-only):
 
 ```sh
@@ -102,7 +161,22 @@ cd src-tauri
 WINBS_SCAN_PATH='D:\some\folder' cargo test --release real_directory -- --ignored --nocapture
 ```
 
-## Updates and releases
+## Releasing
+
+Releases are built by GitHub Actions (`.github/workflows/release.yml`) on Windows:
+
+1. Set the same version in `package.json`, `src-tauri/Cargo.toml` and
+   `src-tauri/tauri.conf.json`, and commit.
+2. Tag and push: `git tag v0.1.0 && git push origin v0.1.0`.
+3. The workflow checks the tag matches all three versions, runs the Rust tests, builds the
+   NSIS installer and attaches it to a **draft** release with generated notes. 0.x and
+   `-beta`-style tags are marked as pre-releases.
+4. Review the draft on GitHub and publish it.
+
+To rebuild an existing tag, run the workflow by hand (Actions > Release > Run workflow).
+The installer is not code-signed yet, so SmartScreen warns on first run.
+
+## Updates (signed-in VORP users)
 
 Updates are for signed-in VORP users: WinBS asks `projectvorp.com/api/winbs/update/...`
 with the user's VORP token (Help > Check for updates, and quietly after sign-in). Signed-out
@@ -121,6 +195,21 @@ To release version X.Y.Z:
 4. Update `winbs-latest.json` on that repo's `main` branch:
    `{ "version": "X.Y.Z", "notes": "...", "pub_date": "...", "platforms": { "windows-x86_64": { "url": "<exe download url>", "signature": "<contents of the .exe.sig file>" } } }`
 
+## Website
+
+`site/` is the product page: plain HTML, CSS and JavaScript with no build step. Preview it
+with `python -m http.server -d site` and open http://localhost:8000.
+
+- The example window in the hero copies the Disk Analyzer: `site/main.js` lays out and draws
+  the treemap the way `src/win/Treemap.tsx` does (same tiles, colours, labels, tooltip and
+  legend highlight), from an invented scan of a user folder. Keep the two in step.
+- The Download buttons point at the newest published installer, found through the GitHub
+  API; until there is one, or if the API can't be reached, they open the Releases page.
+- `site/assets/` holds copies of the icon and social preview, written by `scripts/icons.py`.
+- Pushes to the default branch that change `site/` publish it to GitHub Pages at
+  https://ahzammehdi.github.io/WinBS/ (`.github/workflows/pages.yml`). One-time setup: the
+  repository must be public, and Settings > Pages > Source must be "GitHub Actions".
+
 ## Architecture
 
 ```
@@ -129,14 +218,17 @@ src-tauri/src/
   db.rs          SQLite schema (versioned), streaming writer, tree/children/search queries
   tools.rs       large files, duplicate candidates, empty folders, insights, path lookup
   dupes.rs       byte-for-byte duplicate verification (skips online-only and changed files)
-  junk.rs        measurement and cleaning of known junk locations
+  junk.rs        read-only measurement of known junk locations
+  clean.rs       junk cleaning: re-derived locations, recent/in-use/link skips, Recycle Bin
   apps.rs        installed apps from the Uninstall registry keys
-  startup.rs     startup entries, .lnk parsing, version resources
+  startup.rs     startup entries, .lnk parsing, version resources, enable/disable
   safety.rs      rule-based safety guidance
   vorp.rs        VORP account sign-in, DPAPI-sealed session, usage summary
+  removal.rs     safe removal: re-checks, Recycle Bin or permanent, in-place scan update, log
+  launch.rs      command line: --scan from File Explorer, --after for the admin restart
   shell.rs       shell icons/type names (COM worker thread), Explorer, Properties, elevation
-  winreg.rs      minimal registry wrapper (one write: StartupApproved)
-  actions.rs     Move to Recycle Bin, start an app's uninstaller
+  winreg.rs      minimal registry wrapper; its one write is set_binary (StartupApproved)
+  actions.rs     start an installed app's own uninstaller
   update.rs      signed-in-only update check and install
   cmd_*.rs, commands.rs   typed Tauri commands (no shell access for the UI)
 src/
@@ -152,6 +244,9 @@ src/
 - Without administrator rights, protected folders are counted as unreadable;
   File > Restart as administrator relaunches WinBS elevated.
 - Microsoft Store apps, scheduled tasks and services are not listed yet.
-- Scans made before schema v2 show folder tiles in grey until the drive is rescanned.
+- "Scan with WinBS" is in the classic menu, so Windows 11 shows it under "Show more
+  options". While WinBS runs as administrator, the menu opens a second, normal WinBS
+  window: Windows does not let a normal launch hand over to an elevated one.
+- Scans made before schema v3 show folder tiles as grey "other" until the drive is rescanned.
 - Directory enumeration is used rather than raw MFT reading, so very large NTFS volumes
   scan slower than MFT-based tools.

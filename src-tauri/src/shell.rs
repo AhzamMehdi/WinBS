@@ -444,9 +444,11 @@ mod win {
         let exe = std::env::current_exe().map_err(AppError::Io)?;
         let verb = wide("runas");
         let file = wide(&exe.to_string_lossy());
+        // The new copy waits for this one to exit (launch::wait_for_previous).
+        let params = wide(&format!("{} {}", crate::launch::AFTER_FLAG, std::process::id()));
         // SAFETY: valid strings; null optional params.
         let rc = unsafe {
-            ShellExecuteW(std::ptr::null_mut(), verb.as_ptr(), file.as_ptr(), std::ptr::null(), std::ptr::null(), SW_SHOWNORMAL)
+            ShellExecuteW(std::ptr::null_mut(), verb.as_ptr(), file.as_ptr(), params.as_ptr(), std::ptr::null(), SW_SHOWNORMAL)
         } as isize;
         if rc > 32 {
             return Ok(true);

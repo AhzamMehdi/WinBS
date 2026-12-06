@@ -102,6 +102,9 @@ pub async fn clear_scan_history(state: State<'_, AppState>) -> AppResult<u64> {
     if state.scan_running() {
         return Err(AppError::ScanInProgress);
     }
+    if state.removal_busy.load(std::sync::atomic::Ordering::SeqCst) {
+        return Err(AppError::InvalidInput("Wait for the removal to finish.".into()));
+    }
     let db_path = state.db_path.clone();
     blocking(move || {
         let conn = db::open(&db_path)?;
@@ -178,6 +181,21 @@ fn os_version() -> (String, String) {
 #[cfg(not(windows))]
 fn os_version() -> (String, String) {
     (std::env::consts::OS.into(), String::new())
+}
+
+/// Bring the main window to the front, restoring it if minimized.
+pub fn bring_to_front(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.unminimize();
+        let _ = w.show();
+        let _ = w.set_focus();
+    }
+}
+
+/// The folder WinBS was started with from File Explorer's "Scan with WinBS", once.
+#[tauri::command]
+pub fn take_launch_scan(state: State<'_, crate::launch::LaunchScan>) -> Option<String> {
+    state.0.lock().ok()?.take()
 }
 
 /// Show the window if the UI never signals readiness (e.g. a script error).

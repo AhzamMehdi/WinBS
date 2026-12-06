@@ -1,11 +1,15 @@
 // Typed wrappers around the Rust commands. All filesystem, registry and shell access
-// happens in Rust; the UI asks for data, shell actions, or a change that Rust re-checks.
+// happens in Rust. The UI asks for data and read-only shell actions; the only changes go
+// through removeEntries, cleanJunk, setStartupEnabled and uninstallApp, which re-check
+// everything in Rust from ids (entry ids, junk category ids, startup app ids, app ids),
+// never from paths.
 
 import { Channel, invoke } from "@tauri-apps/api/core";
 import type {
   AppError,
   Category,
-  CleanResult,
+  CleanProgress,
+  CleanReport,
   ChildrenPage,
   DriveInfo,
   DuplicateCandidates,
@@ -16,6 +20,10 @@ import type {
   Insights,
   JunkReport,
   KindFilter,
+  RemovalLogEntry,
+  RemovalMode,
+  RemovalPlan,
+  RemovalReport,
   RuleInfo,
   ScanEvent,
   ScanProgress,
@@ -84,13 +92,12 @@ export const api = {
   clearScanHistory: () => invoke<number>("clear_scan_history"),
   systemDetails: () => invoke<SystemDetails>("get_system_details"),
   accentPalette: () => invoke<string[] | null>("get_accent_palette"),
+  /** The folder WinBS was started with from File Explorer's "Scan with WinBS", once. */
+  takeLaunchScan: () => invoke<string | null>("take_launch_scan"),
 
   // Tools
   installedApps: () => invoke<InstalledApp[]>("list_installed_apps"),
   startupItems: () => invoke<StartupItem[]>("list_startup_items"),
-  setStartupEnabled: (id: string, enabled: boolean) => invoke<StartupItem>("set_startup_enabled", { id, enabled }),
-  cleanJunk: (ids: string[]) => invoke<{ result: CleanResult; report: JunkReport }>("clean_junk", { ids }),
-  recyclePaths: (paths: string[]) => invoke<number>("recycle_paths", { paths }),
   uninstallApp: (id: string) => invoke<void>("uninstall_app", { id }),
   junkReport: () => invoke<JunkReport | null>("get_junk_report"),
   measureJunk: () => invoke<JunkReport>("measure_junk"),
@@ -109,4 +116,20 @@ export const api = {
   insights: (scanId: number) => invoke<Insights>("get_insights", { scanId }),
   safetyRules: () => invoke<RuleInfo[]>("list_safety_rules"),
   locatePath: (path: string) => invoke<{ scanId: number; entryId: number } | null>("locate_path", { path }),
+
+  // Safe removal
+  planRemoval: (entryIds: number[]) => invoke<RemovalPlan>("plan_removal", { entryIds }),
+  removeEntries: (entryIds: number[], mode: RemovalMode, acknowledgeReview: boolean) =>
+    invoke<RemovalReport>("remove_entries", { entryIds, mode, acknowledgeReview }),
+  removalLog: (limit = 500) => invoke<RemovalLogEntry[]>("get_removal_log", { limit }),
+
+  // Junk cleaning and startup apps
+  cleanJunk: (categoryIds: string[], acknowledgeReview: boolean, onProgress: (p: CleanProgress) => void) => {
+    const channel = new Channel<CleanProgress>();
+    channel.onmessage = onProgress;
+    return invoke<CleanReport>("clean_junk", { categoryIds, acknowledgeReview, onProgress: channel });
+  },
+  cancelJunkClean: () => invoke<void>("cancel_junk_clean"),
+  setStartupEnabled: (id: string, enabled: boolean, acknowledgeReview: boolean) =>
+    invoke<StartupItem>("set_startup_enabled", { id, enabled, acknowledgeReview }),
 };

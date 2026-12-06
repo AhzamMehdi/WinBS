@@ -1,85 +1,9 @@
-//! Changes to files and apps that the user asks for: moving items to the Recycle Bin
-//! (reversible) and starting an app's own uninstaller. Startup toggles live in
-//! `startup.rs` and junk cleaning in `junk.rs`.
-
-use std::path::Path;
+//! Starting an installed app's own uninstaller. Moving to the Recycle Bin and deleting
+//! live in `removal.rs`, startup toggles in `startup.rs` and junk cleaning in `clean.rs`.
 
 use crate::apps;
 use crate::error::{AppError, AppResult};
-use crate::model::EntryKind;
-use crate::safety::{self, SafetyLevel};
-use crate::shell;
-
-/// Move files or folders to the Recycle Bin. Everything is checked first; if any item is
-/// protected or missing, nothing is moved.
-pub fn recycle(paths: &[String]) -> AppResult<usize> {
-    if paths.is_empty() {
-        return Ok(0);
-    }
-    for p in paths {
-        let path = shell::validate_existing_path(p)?;
-        if path.parent().is_none() || path.parent() == Some(Path::new("")) {
-            return Err(AppError::InvalidInput(format!("{p} is a whole drive. WinBS won't delete that.")));
-        }
-        let md = std::fs::symlink_metadata(&path)?;
-        let kind = if md.is_dir() { EntryKind::Directory } else { EntryKind::File };
-        #[cfg(windows)]
-        let attrs = {
-            use std::os::windows::fs::MetadataExt;
-            md.file_attributes()
-        };
-        #[cfg(not(windows))]
-        let attrs = 0;
-        let s = safety::classify(p, kind, attrs);
-        if s.level == SafetyLevel::Protected {
-            return Err(AppError::InvalidInput(format!("WinBS won't remove {p}. {}", s.reason)));
-        }
-    }
-    send_to_recycle_bin(paths)?;
-    tracing::info!(count = paths.len(), "moved to the Recycle Bin");
-    Ok(paths.len())
-}
-
-#[cfg(windows)]
-fn send_to_recycle_bin(paths: &[String]) -> AppResult<()> {
-    use windows_sys::Win32::UI::Shell::{
-        FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, FOF_WANTNUKEWARNING, SHFILEOPSTRUCTW,
-        SHFileOperationW,
-    };
-    // A list of NUL-terminated paths, ending with an extra NUL.
-    let mut from: Vec<u16> = Vec::new();
-    for p in paths {
-        from.extend(p.encode_utf16());
-        from.push(0);
-    }
-    from.push(0);
-    let mut op = SHFILEOPSTRUCTW {
-        hwnd: std::ptr::null_mut(),
-        wFunc: FO_DELETE,
-        pFrom: from.as_ptr(),
-        pTo: std::ptr::null(),
-        // ALLOWUNDO = Recycle Bin. WANTNUKEWARNING makes Windows ask before deleting for good
-        // on drives that have no Recycle Bin (network and some USB drives).
-        fFlags: (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI | FOF_WANTNUKEWARNING) as u16,
-        fAnyOperationsAborted: 0,
-        hNameMappings: std::ptr::null_mut(),
-        lpszProgressTitle: std::ptr::null(),
-    };
-    // SAFETY: `from` is a valid double-NUL-terminated list that outlives the call.
-    let rc = unsafe { SHFileOperationW(&mut op) };
-    if rc != 0 {
-        return Err(AppError::InvalidInput(format!("Windows couldn't move that to the Recycle Bin (error {rc}). It may be open in another app.")));
-    }
-    if op.fAnyOperationsAborted != 0 {
-        return Err(AppError::InvalidInput("Cancelled. Nothing more was moved.".into()));
-    }
-    Ok(())
-}
-
-#[cfg(not(windows))]
-fn send_to_recycle_bin(_paths: &[String]) -> AppResult<()> {
-    Err(AppError::InvalidInput("Only available on Windows.".into()))
-}
+use crate::safety::SafetyLevel;
 
 /// Start an installed app's own uninstaller. The app is looked up again by id, so the UI
 /// can't make this run anything else. Windows asks for permission if the uninstaller needs it.
@@ -143,15 +67,5 @@ mod tests {
     fn splits_uninstall_commands() {
         assert_eq!(split_command(r#""C:\Program Files\App\unins000.exe" /SILENT"#), (r"C:\Program Files\App\unins000.exe".into(), "/SILENT".into()));
         assert_eq!(split_command("MsiExec.exe /X{1234-ABCD}").1, "/X{1234-ABCD}");
-    }
-
-    #[test]
-    fn refuses_protected_and_missing_paths() {
-        assert!(recycle(&[r"C:\definitely\not\here.txt".into()]).is_err());
-        if let Ok(windir) = std::env::var("SystemRoot") {
-            let err = recycle(&[format!(r"{windir}\notepad.exe")]).unwrap_err();
-            assert!(err.to_string().contains("won't remove"), "{err}");
-        }
-        assert!(recycle(&[r"C:\".into()]).is_err());
     }
 }

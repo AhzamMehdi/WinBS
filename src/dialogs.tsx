@@ -1,11 +1,12 @@
-// Options (property sheet), About, Keyboard shortcuts and Clear history dialogs.
+// Options (property sheet), About, Keyboard shortcuts, Clear history, Delete and
+// Removal history dialogs.
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api, errorMessage } from "./lib/api";
 import { SAFETY_LABELS } from "./lib/categories";
-import { formatBytes } from "./lib/format";
-import { TABS, notify, recycle, refreshScans, restartAsAdmin, setState, updateSettings, useApp, type AppState, type Settings } from "./lib/store";
-import type { RuleInfo, SystemDetails } from "./lib/types";
+import { formatBytes, formatCount, formatDate } from "./lib/format";
+import { TABS, afterRemoval, notify, refreshScans, restartAsAdmin, setState, updateSettings, useApp, type Settings } from "./lib/store";
+import type { ItemResult, Outcome, PlannedItem, RemovalLogEntry, RemovalMode, RemovalPlan, RemovalReport, RuleInfo, SystemDetails } from "./lib/types";
 import { Dialog, PropRow } from "./win/Controls";
 import { G, Glyph, SafetyIndicator } from "./win/Glyph";
 import { reveal } from "./tabs/shared";
@@ -15,13 +16,13 @@ const close = () => setState({ dialog: null });
 
 export function DialogHost() {
   const dialog = useApp((s) => s.dialog);
-  const confirmRecycle = useApp((s) => s.confirmRecycle);
-  if (confirmRecycle) return <RecycleDialog item={confirmRecycle} />;
   if (dialog === "options") return <OptionsDialog />;
   if (dialog === "about") return <AboutDialog />;
   if (dialog === "shortcuts") return <ShortcutsDialog />;
   if (dialog === "clearHistory") return <ClearHistoryDialog />;
   if (dialog === "signIn") return <SignInDialog />;
+  if (dialog === "remove") return <RemoveDialog />;
+  if (dialog === "removalLog") return <RemovalLogDialog />;
   return null;
 }
 
@@ -259,12 +260,18 @@ function AboutDialog() {
       }
     >
       <div className="flex gap-[11px]">
-        <img src="/icon.png" width={48} height={48} alt="" />
+        <img
+          src="/icon-48.png"
+          srcSet="/icon-48.png 1x, /icon-60.png 1.25x, /icon-72.png 1.5x, /icon-96.png 2x"
+          width={48}
+          height={48}
+          alt=""
+        />
         <div>
           <div className="text-[14px] font-semibold">WinBS</div>
           <div>Version {d?.version ?? ""}</div>
           <div className="mt-[7px]" style={{ color: "var(--text-2)" }}>
-            Shows what is using your storage and which of it is safe to deal with. It only changes something when you ask, and every change is checked against its safety rules first.
+            Shows what is using your storage and which of it is safe to deal with. WinBS deletes only what you choose, checks each item again first, and never removes or disables Protected items. Files you delete go to the Recycle Bin unless you ask otherwise; junk you clean is deleted permanently.
           </div>
         </div>
       </div>
@@ -363,37 +370,298 @@ function ClearHistoryDialog() {
   );
 }
 
-function RecycleDialog({ item }: { item: NonNullable<AppState["confirmRecycle"]> }) {
-  const cancel = () => setState({ confirmRecycle: null });
-  const go = () => {
-    setState({ confirmRecycle: null });
-    void recycle([item.path], item.name);
+// ---------------------------------------------------------------- Delete
+
+export const OUTCOME_LABEL: Record<Outcome, string> = { removed: "Removed", partial: "Partly removed", skipped: "Skipped", failed: "Failed" };
+export const OUTCOME_GLYPH: Record<Outcome, { g: string; color: string }> = {
+  removed: { g: G.completed, color: "var(--safe)" },
+  partial: { g: G.warning, color: "var(--review)" },
+  skipped: { g: G.info, color: "var(--text-2)" },
+  failed: { g: G.error, color: "var(--protected)" },
+};
+
+function itemsLabel(items: { name: string }[]) {
+  return items.length === 1 ? `"${items[0].name}"` : `${formatCount(items.length)} items`;
+}
+
+function reportSummary(r: RemovalReport) {
+  const done = r.results.filter((x) => x.outcome === "removed" || x.outcome === "partial");
+  const notDone = r.results.length - done.length;
+  const verb = r.mode === "recycle" ? "Moved to the Recycle Bin" : "Permanently deleted";
+  const head = done.length ? `${verb}: ${itemsLabel(done)}, ${formatBytes(r.bytesFreed)}.` : "Nothing was removed.";
+  return notDone ? `${head} ${formatCount(notDone)} not removed.` : head;
+}
+
+/** Delete: shows what WinBS would do with the request, item by item, then does it. */
+function RemoveDialog() {
+  const request = useApp((s) => s.removal);
+  const [plan, setPlan] = useState<RemovalPlan | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [mode, setMode] = useState<RemovalMode>(request?.mode ?? "recycle");
+  const [ack, setAck] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [report, setReport] = useState<RemovalReport | null>(null);
+  const actionRef = useRef<HTMLButtonElement>(null);
+  const cancelRef = useRef<HTMLButtonElement>(null);
+  const done = () => setState({ dialog: null, removal: null });
+
+  useEffect(() => {
+    if (!request) return;
+    let stale = false;
+    api
+      .planRemoval(request.entryIds)
+      .then((p) => !stale && setPlan(p))
+      .catch((e) => !stale && setError(errorMessage(e)));
+    return () => {
+      stale = true;
+    };
+  }, [request]);
+
+  const items = plan?.items ?? [];
+  const removable = items.filter((i) => i.verdict === "ready" || i.verdict === "review");
+  const review = items.filter((i) => i.verdict === "review");
+  const blocked = items.filter((i) => i.verdict === "blocked");
+  const gone = items.filter((i) => i.verdict === "gone");
+  const actionable = [...removable, ...gone];
+  const canRun = !!plan && !busy && !report && actionable.length > 0 && (review.length === 0 || ack);
+
+  // Enter confirms a Recycle Bin move; for permanent deletion the safe choice has focus.
+  useEffect(() => {
+    if (!plan || report) return;
+    (mode === "recycle" && canRun ? actionRef.current : cancelRef.current)?.focus();
+  }, [plan, mode, report]);
+
+  const run = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      const r = await api.removeEntries(
+        actionable.map((i) => i.entryId),
+        mode,
+        ack,
+      );
+      setReport(r);
+      notify(r.results.some((x) => x.outcome === "failed") ? "error" : "info", reportSummary(r));
+      await afterRemoval();
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      setBusy(false);
+    }
   };
+
+  const actionLabel = busy ? "Removing…" : mode === "recycle" ? "Move to Recycle Bin" : "Delete permanently";
+  const buttons = report ? (
+    <button type="button" className="btn default" onClick={done}>
+      Close
+    </button>
+  ) : (
+    <>
+      <button ref={actionRef} type="button" className={`btn${mode === "recycle" ? " default" : ""}`} onClick={() => void run()} disabled={!canRun}>
+        {actionLabel}
+      </button>
+      <button ref={cancelRef} type="button" className={`btn${mode === "permanent" ? " default" : ""}`} onClick={done} disabled={busy}>
+        Cancel
+      </button>
+    </>
+  );
+
+  return (
+    <Dialog title="Delete" onClose={busy ? () => undefined : done} width={560} buttons={buttons}>
+      {error && (
+        <div className="mb-[7px] flex gap-[7px]" style={{ color: "var(--protected)" }}>
+          <Glyph g={G.error} size={14} />
+          <span>{error}</span>
+        </div>
+      )}
+      {report ? (
+        <RemovalResults report={report} />
+      ) : !plan ? (
+        !error && <div style={{ color: "var(--text-2)" }}>Checking the selection…</div>
+      ) : (
+        <div className="flex flex-col gap-[9px]">
+          <div className="flex gap-[11px]">
+            <Glyph g={mode === "recycle" ? G.delete : G.warning} size={28} style={{ color: mode === "recycle" ? "var(--text-2)" : "var(--protected)" }} />
+            <div className="min-w-0">
+              {actionable.length === 0 ? (
+                <div>None of the selected items can be removed.</div>
+              ) : mode === "recycle" ? (
+                <div>
+                  Move {itemsLabel(removable.length ? removable : gone)} ({formatBytes(plan.bytes)}) to the Recycle Bin?
+                  <div style={{ color: "var(--text-2)" }}>You can restore it from the Recycle Bin until it is emptied.</div>
+                </div>
+              ) : (
+                <div>
+                  Permanently delete {itemsLabel(removable.length ? removable : gone)} ({formatBytes(plan.bytes)})?
+                  <div style={{ color: "var(--protected)", fontWeight: 600 }}>This can't be undone.</div>
+                </div>
+              )}
+            </div>
+          </div>
+
+          <PlannedList items={items} />
+
+          {review.length > 0 && (
+            <fieldset className="group">
+              <legend>Check before removing</legend>
+              <div className="flex flex-col gap-[3px]">
+                {[...new Set(review.map((r) => r.safety.reason))].map((reason) => (
+                  <div key={reason} className="flex gap-[7px]">
+                    <SafetyIndicator level="review" short />
+                    <span>{reason}</span>
+                  </div>
+                ))}
+              </div>
+              <label className="mt-[7px] flex items-center gap-[7px]">
+                <input type="checkbox" checked={ack} onChange={(e) => setAck(e.target.checked)} disabled={busy} />
+                I've checked {review.length === 1 ? "this item" : `these ${formatCount(review.length)} items`} and want to remove {review.length === 1 ? "it" : "them"}
+              </label>
+            </fieldset>
+          )}
+
+          {actionable.length > 0 && (
+            <fieldset className="group">
+              <legend>How to remove</legend>
+              <label className="flex items-center gap-[7px]">
+                <input type="radio" name="removal-mode" checked={mode === "recycle"} onChange={() => setMode("recycle")} disabled={busy} />
+                Move to the Recycle Bin (can be restored)
+              </label>
+              <label className="mt-[3px] flex items-center gap-[7px]">
+                <input type="radio" name="removal-mode" checked={mode === "permanent"} onChange={() => setMode("permanent")} disabled={busy} />
+                Delete permanently (can't be undone)
+              </label>
+            </fieldset>
+          )}
+
+          <div style={{ color: "var(--text-2)" }}>
+            Just before removing, WinBS checks each item again and skips anything that changed since the scan.
+            {blocked.length > 0 && ` ${formatCount(blocked.length)} of the selected items will be left alone.`}
+          </div>
+        </div>
+      )}
+    </Dialog>
+  );
+}
+
+function PlannedList({ items }: { items: PlannedItem[] }) {
+  return (
+    <div className="max-h-[180px] overflow-y-auto border" style={{ borderColor: "var(--line)", background: "var(--pane)" }}>
+      {items.map((i) => {
+        const out = i.verdict === "blocked";
+        return (
+          <div key={i.entryId} className="flex items-start gap-[7px] px-[7px] py-[4px]" style={{ borderBottom: "1px solid var(--line)", opacity: out ? 0.75 : 1 }}>
+            <Glyph g={i.kind === "directory" ? G.folder : G.page} size={14} style={{ marginTop: 1, color: "var(--text-2)" }} />
+            <div className="min-w-0 flex-1">
+              <div className="truncate" style={{ fontWeight: 600, textDecoration: out ? "line-through" : undefined }} title={i.path}>
+                {i.name}
+              </div>
+              <div className="truncate" style={{ color: "var(--text-2)" }} title={i.path}>
+                {i.path}
+              </div>
+              {(i.reason || i.verdict === "gone") && (
+                <div style={{ color: out ? "var(--protected)" : "var(--text-2)" }}>
+                  {i.verdict === "gone" ? "Already gone from disk. It will be cleared from the scan." : `Won't be removed: ${i.reason}`}
+                </div>
+              )}
+            </div>
+            <div className="num shrink-0 text-right" style={{ width: 70 }}>
+              {formatBytes(i.size)}
+            </div>
+            <div className="shrink-0" style={{ width: 104 }}>
+              <SafetyIndicator level={i.safety.level} reason={i.safety.reason} />
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+function RemovalResults({ report }: { report: RemovalReport }) {
+  const outcomes = report.results.map((r) => r.outcome);
+  const head: Outcome = outcomes.includes("failed")
+    ? "failed"
+    : outcomes.every((o) => o === "removed")
+      ? "removed"
+      : outcomes.some((o) => o === "removed" || o === "partial")
+        ? "partial"
+        : "skipped";
+  return (
+    <div className="flex flex-col gap-[9px]">
+      <div className="flex gap-[11px]">
+        <Glyph g={OUTCOME_GLYPH[head].g} size={28} style={{ color: OUTCOME_GLYPH[head].color }} />
+        <div>{reportSummary(report)}</div>
+      </div>
+      <div className="max-h-[220px] overflow-y-auto border" style={{ borderColor: "var(--line)" }}>
+        {report.results.map((r: ItemResult) => (
+          <div key={r.entryId} className="flex items-start gap-[7px] px-[7px] py-[4px]" style={{ borderBottom: "1px solid var(--line)" }}>
+            <Glyph g={OUTCOME_GLYPH[r.outcome].g} size={14} style={{ marginTop: 1, color: OUTCOME_GLYPH[r.outcome].color }} />
+            <div className="min-w-0 flex-1">
+              <div className="truncate" title={r.path}>
+                <span style={{ fontWeight: 600 }}>{r.name}</span>
+                <span style={{ color: "var(--text-2)" }}> · {OUTCOME_LABEL[r.outcome]}</span>
+              </div>
+              {r.message && <div style={{ color: "var(--text-2)" }}>{r.message}</div>}
+            </div>
+            <div className="num shrink-0 text-right" style={{ width: 70 }}>
+              {r.bytesFreed ? formatBytes(r.bytesFreed) : ""}
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------- Removal history
+
+function RemovalLogDialog() {
+  const [log, setLog] = useState<RemovalLogEntry[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    api
+      .removalLog()
+      .then(setLog)
+      .catch((e) => setError(errorMessage(e)));
+  }, []);
   return (
     <Dialog
-      title="Move to Recycle Bin"
-      onClose={cancel}
-      width={460}
+      title="Removal history"
+      onClose={close}
+      width={640}
       buttons={
-        <>
-          <button type="button" className="btn default" onClick={go}>
-            Move to Recycle Bin
-          </button>
-          <button type="button" className="btn" onClick={cancel}>
-            Cancel
-          </button>
-        </>
+        <button type="button" className="btn default" onClick={close}>
+          Close
+        </button>
       }
     >
-      <p className="m-0">
-        Move {item.folder ? "the folder" : ""} <b>{item.name}</b> ({formatBytes(item.size)}) to the Recycle Bin?
-      </p>
-      <p className="mt-[7px] mb-0 selectable break-all" style={{ color: "var(--text-2)" }}>
-        {item.path}
-      </p>
-      <p className="mt-[7px] mb-0" style={{ color: "var(--text-2)" }}>
-        You can restore it from the Recycle Bin. On drives without one, Windows asks before deleting it for good.
-      </p>
+      <div className="mb-[7px]" style={{ color: "var(--text-2)" }}>
+        Everything WinBS has removed or tried to remove, newest first. Items moved to the Recycle Bin can be restored from there.
+      </div>
+      {error && <div style={{ color: "var(--protected)" }}>{error}</div>}
+      {log && log.length === 0 && <div>WinBS hasn't removed anything yet.</div>}
+      {log && log.length > 0 && (
+        <div className="max-h-[340px] overflow-y-auto border" style={{ borderColor: "var(--line)" }}>
+          {log.map((l, i) => (
+            <div key={i} className="flex items-start gap-[7px] px-[7px] py-[4px]" style={{ borderBottom: "1px solid var(--line)" }}>
+              <Glyph g={OUTCOME_GLYPH[l.outcome].g} size={14} style={{ marginTop: 1, color: OUTCOME_GLYPH[l.outcome].color }} />
+              <div className="min-w-0 flex-1">
+                <div className="truncate" title={l.path}>
+                  {l.path}
+                </div>
+                <div style={{ color: "var(--text-2)" }}>
+                  {formatDate(l.atMs)} · {OUTCOME_LABEL[l.outcome]}
+                  {l.outcome !== "skipped" && (l.mode === "recycle" ? " to the Recycle Bin" : " permanently")}
+                  {l.message ? ` · ${l.message}` : ""}
+                </div>
+              </div>
+              <div className="num shrink-0 text-right" style={{ width: 70 }}>
+                {l.bytes ? formatBytes(l.bytes) : ""}
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
     </Dialog>
   );
 }

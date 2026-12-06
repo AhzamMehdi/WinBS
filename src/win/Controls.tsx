@@ -175,11 +175,29 @@ export function PropRow({ label, children }: { label: string; children: ReactNod
   );
 }
 
-export function EmptyState({ glyph: _glyph, title, children }: { glyph: string; title: string; children?: ReactNode }) {
+/** The WinBS icon at `size` CSS px, from the pixel-fitted PNGs in public/ for each display scale. */
+export function AppLogo({ size, className }: { size: 48 | 64; className?: string }) {
+  const src = (scale: number) => `/icon-${Math.round(size * scale)}.png`;
+  return (
+    <img
+      src={src(1)}
+      srcSet={`${src(1)} 1x, ${src(1.25)} 1.25x, ${src(1.5)} 1.5x, ${src(2)} 2x`}
+      width={size}
+      height={size}
+      alt=""
+      draggable={false}
+      className={className}
+    />
+  );
+}
+
+/** Centred message for an empty view: the app icon when `logo` is set (first-run views),
+ *  otherwise a VORP face. `glyph` is kept for callers but no longer drawn. */
+export function EmptyState({ glyph: _glyph, logo, title, children }: { glyph?: string; logo?: boolean; title: string; children?: ReactNode }) {
   return (
     <div className="flex h-full items-center justify-center p-6" style={{ background: "var(--pane)" }}>
       <div className="max-w-sm text-center">
-        <Face seed={title} size={72} />
+        {logo ? <AppLogo size={64} className="mx-auto block" /> : <Face seed={title} size={72} />}
         <div className="mt-4 text-[17px] font-bold" style={{ letterSpacing: "-0.02em" }}>{title}</div>
         {children && <div className="mt-2" style={{ color: "var(--text-2)" }}>{children}</div>}
       </div>

@@ -1,0 +1,97 @@
+# Builds the Windows installer and drafts a GitHub Release for a version tag.
+#
+# Release: set the same version in package.json, src-tauri/Cargo.toml and
+# src-tauri/tauri.conf.json, commit, then push a matching tag:
+#   git tag v0.1.0 && git push origin v0.1.0
+# The workflow checks the versions match the tag, runs the Rust tests, builds the
+# NSIS installer and attaches it to a draft release. Review the draft on GitHub,
+# then publish it. To rebuild an existing tag, run the workflow by hand.
+
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing tag to build, for example v0.1.0"
+        required: true
+
+permissions:
+  contents: write # create the release and upload the installer
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Build and draft release
+    runs-on: windows-latest
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.TAG }}
+
+      - name: Check the tag matches the app version
+        shell: pwsh
+        run: |
+          $want = $env:TAG -replace '^v', ''
+          $conf = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
+          $pkg = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          $cargo = (Select-String -Path src-tauri/Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"' |
+            Select-Object -First 1).Matches[0].Groups[1].Value
+          "tag $want | tauri.conf.json $conf | package.json $pkg | Cargo.toml $cargo"
+          if ($conf -ne $want -or $pkg -ne $want -or $cargo -ne $want) {
+            Write-Error "Tag $env:TAG does not match the app version in every file. Update them all, then re-tag."
+            exit 1
+          }
+
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 11
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: lts/*
+          cache: pnpm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "src-tauri -> target"
+
+      - name: Install frontend dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Run Rust tests
+        working-directory: src-tauri
+        run: cargo test --lib --locked
+
+      - name: Build installer and draft the release
+        uses: tauri-apps/tauri-action@v1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tagName: ${{ env.TAG }}
+          releaseName: WinBS ${{ env.TAG }}
+          releaseDraft: true
+          # 0.x versions and tags like v1.0.0-beta.1 are marked as pre-releases.
+          prerelease: ${{ startsWith(env.TAG, 'v0.') || contains(env.TAG, '-') }}
+          generateReleaseNotes: true
+          # No updater is configured yet; turn this on when the updater plugin and
+          # its signing key (TAURI_SIGNING_PRIVATE_KEY secret) are added.
+          uploadUpdaterJson: false
+          releaseBody: |
+            Windows 10/11 installer: download `WinBS_*_x64-setup.exe` below.
+
+            WinBS changes nothing unless you ask. It deletes only the files and folders you
+            choose, checks each one again first, never removes Protected items, and uses
+            the Recycle Bin by default.
+
+            The installer is not code-signed yet, so Windows SmartScreen may warn
+            "Windows protected your PC". Choose More info, then Run anyway.

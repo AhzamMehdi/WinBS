@@ -16,6 +16,7 @@ import {
   loadStartup,
   measureJunk,
   notify,
+  requestRemoval,
   restartAsAdmin,
   scanAllDrives,
   setState,
@@ -115,6 +116,7 @@ function useMenus(): TopMenu[] {
         items: [
           { label: "Restart as &administrator", disabled: elevated || running, title: elevated ? "Already running as administrator" : "Stop the scan first", onClick: () => void restartAsAdmin() },
           { label: "&Clear scan history…", disabled: running, onClick: () => setState({ dialog: "clearHistory" }) },
+          { label: "Removal &history…", onClick: () => setState({ dialog: "removalLog" }) },
           { separator: true },
           username
             ? { label: `Sign &out of VORP (${username})`, onClick: () => void signOut() }
@@ -128,6 +130,20 @@ function useMenus(): TopMenu[] {
         items: [
           { label: "Copy &path", shortcut: "Ctrl+Shift+C", disabled: !selection, onClick: () => selection && void copyText(selection.path) },
           { label: "Copy &name", disabled: !selection, onClick: () => selection && void copyText(selection.name) },
+          { separator: true },
+          {
+            label: "&Delete…",
+            shortcut: "Del",
+            disabled: selection?.entryId == null || running,
+            title: selection && selection.entryId == null ? "Only items from a saved scan can be deleted here." : undefined,
+            onClick: () => selection?.entryId != null && requestRemoval([selection.entryId], "recycle"),
+          },
+          {
+            label: "Delete permanen&tly…",
+            shortcut: "Shift+Del",
+            disabled: selection?.entryId == null || running,
+            onClick: () => selection?.entryId != null && requestRemoval([selection.entryId], "permanent"),
+          },
           { separator: true },
           { label: "&Find…", shortcut: "Ctrl+F", onClick: focusSearch },
         ],
@@ -190,6 +206,13 @@ function useGlobalKeys() {
       } else if (e.altKey && k === "Enter") {
         const s = getState().selection;
         if (s) properties(s.path);
+      } else if (k === "Delete" && !e.ctrlKey && !e.altKey) {
+        // Not while typing: Delete edits text in search boxes.
+        const t = e.target as HTMLElement | null;
+        if (t?.closest("input, textarea, select, [contenteditable='true']")) return;
+        const s = getState().selection;
+        if (s?.entryId == null) return;
+        requestRemoval([s.entryId], e.shiftKey ? "permanent" : "recycle");
       } else if (k === "F5") {
         refreshCurrent();
       } else if ((ctrl && ["r", "p", "s", "u", "g", "j"].includes(k.toLowerCase())) || k === "F3" || k === "F7") {
