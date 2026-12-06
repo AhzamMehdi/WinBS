@@ -76,27 +76,35 @@ fn filetime_now() -> u64 {
 
 /// Find the executable in a command line such as `"C:\a b\x.exe" --flag` or `C:\a b\x.exe -y`.
 pub fn executable_of(command: &str, exists: impl Fn(&Path) -> bool) -> Option<PathBuf> {
+    split_command(command, exists).map(|(program, _)| program)
+}
+
+/// Split a command line into its program and arguments. Environment variables are
+/// expanded first. An unquoted program path with spaces is found by trying longer and
+/// longer prefixes; if none exists, the text up to the first space is the program.
+pub fn split_command(command: &str, exists: impl Fn(&Path) -> bool) -> Option<(PathBuf, String)> {
     #[cfg(windows)]
     let cmd = crate::winreg::expand_env(command.trim());
     #[cfg(not(windows))]
     let cmd = command.trim().to_string();
     if let Some(rest) = cmd.strip_prefix('"') {
-        return rest.find('"').map(|end| PathBuf::from(&rest[..end]));
+        let end = rest.find('"')?;
+        return Some((PathBuf::from(&rest[..end]), rest[end + 1..].trim().to_string()));
     }
-    // Unquoted: try progressively longer prefixes at spaces.
-    let mut candidates: Vec<&str> = cmd.match_indices(' ').map(|(i, _)| &cmd[..i]).collect();
-    candidates.push(&cmd);
-    for c in &candidates {
-        let p = Path::new(c);
-        if exists(p) {
-            return Some(p.to_path_buf());
+    let mut cuts: Vec<usize> = cmd.match_indices(' ').map(|(i, _)| i).collect();
+    cuts.push(cmd.len());
+    for &i in &cuts {
+        let (c, args) = (&cmd[..i], cmd[i..].trim().to_string());
+        if exists(Path::new(c)) {
+            return Some((PathBuf::from(c), args));
         }
         let with_exe = PathBuf::from(format!("{c}.exe"));
         if exists(&with_exe) {
-            return Some(with_exe);
+            return Some((with_exe, args));
         }
     }
-    candidates.first().map(PathBuf::from).filter(|p| !p.as_os_str().is_empty())
+    let first = cuts[0];
+    (first > 0).then(|| (PathBuf::from(&cmd[..first]), cmd[first..].trim().to_string()))
 }
 
 /// Target path and arguments from a .lnk file (MS-SHLLINK), without COM.
@@ -407,6 +415,19 @@ mod tests {
         let exists = |p: &Path| p == Path::new(r"C:\Program Files\App\app.exe");
         assert_eq!(executable_of(r"C:\Program Files\App\app.exe -silent", exists), Some(PathBuf::from(r"C:\Program Files\App\app.exe")));
         assert_eq!(executable_of(r"C:\Program Files\App\app -silent", exists), Some(PathBuf::from(r"C:\Program Files\App\app.exe")));
+        assert_eq!(executable_of("", none), None);
+    }
+
+    #[test]
+    fn command_splitting() {
+        let none = |_: &Path| false;
+        let exists = |p: &Path| p == Path::new(r"C:\Program Files\App\uninst.exe");
+        let split = |c: &str, e: &dyn Fn(&Path) -> bool| split_command(c, e).map(|(p, a)| (p.to_string_lossy().into_owned(), a));
+        assert_eq!(split(r#""C:\Program Files\App\uninst.exe" /S"#, &none), Some((r"C:\Program Files\App\uninst.exe".into(), "/S".into())));
+        assert_eq!(split(r#""C:\x\unins000.exe""#, &none), Some((r"C:\x\unins000.exe".into(), String::new())));
+        assert_eq!(split(r"C:\Program Files\App\uninst.exe /S /x", &exists), Some((r"C:\Program Files\App\uninst.exe".into(), "/S /x".into())));
+        assert_eq!(split(r"MsiExec.exe /I{1234}", &none), Some(("MsiExec.exe".into(), "/I{1234}".into())));
+        assert_eq!(split(r#""unterminated"#, &none), None);
     }
 
     #[test]

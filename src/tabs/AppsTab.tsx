@@ -1,12 +1,13 @@
 // Installed Apps: what Windows lists under Installed apps, plus sizes measured by scans.
-// Uninstall starts the app's own uninstaller; protected apps are refused.
+// Uninstall starts the app's own uninstaller (src-tauri/src/uninstall.rs): Protected apps
+// are never uninstalled and Review first apps need a confirmation.
 
 import { useEffect, useMemo, useState } from "react";
 import { formatBytes, formatDay } from "../lib/format";
 import { copyText, loadApps, openContextMenu, openInAnalyzer, uninstallApp, useApp, setSelection } from "../lib/store";
 import type { InstalledApp } from "../lib/types";
-import { EmptyState, InfoBar, PropRow, SearchField, Splitter, ToolButton, ToolSep, usePaneWidth } from "../win/Controls";
-import { G, SafetyIndicator, SafetyNote, ShellIcon } from "../win/Glyph";
+import { Dialog, EmptyState, InfoBar, PropRow, SearchField, Splitter, ToolButton, ToolSep, usePaneWidth } from "../win/Controls";
+import { G, Glyph, SafetyIndicator, SafetyNote, ShellIcon } from "../win/Glyph";
 import { ListView, type Column } from "../win/ListView";
 import { DetailsFrame, TabStatus, TabToolbar, reveal } from "./shared";
 
@@ -17,6 +18,13 @@ export function appSize(a: InstalledApp) {
 
 type SortKey = "name" | "publisher" | "installed" | "size" | "version" | "safety";
 
+/** Why Uninstall can't be used on this app, if it can't. */
+function cantUninstall(a: InstalledApp): string | null {
+  if (a.safety.level === "protected") return `WinBS doesn't uninstall this app. ${a.safety.reason}`;
+  if (!a.uninstallCommand && !a.windowsInstaller) return "No uninstaller is registered for this app, so it can't be uninstalled cleanly.";
+  return null;
+}
+
 export function AppsTab() {
   const apps = useApp((s) => s.apps);
   const [query, setQuery] = useState("");
@@ -24,6 +32,9 @@ export function AppsTab() {
   const [sort, setSort] = useState<{ key: SortKey; desc: boolean }>({ key: "name", desc: false });
   const [selected, setSelected] = useState<string | null>(null);
   const [width, dragWidth] = usePaneWidth(320);
+  const uninstalling = useApp((s) => s.uninstalling);
+  const [confirm, setConfirm] = useState<InstalledApp | null>(null);
+  const askUninstall = (a: InstalledApp) => !cantUninstall(a) && setConfirm(a);
 
   useEffect(() => {
     if (!apps.data && !apps.loading) void loadApps();
@@ -69,11 +80,8 @@ export function AppsTab() {
     setSelection(sel?.installLocation ? { name: sel.name, path: sel.installLocation } : null);
   }, [sel]);
 
-  const blocked = (a: InstalledApp | null) =>
-    !a ? "Select an app" : !a.uninstallCommand ? "This app has no uninstaller registered." : a.safety.level === "protected" ? a.safety.reason : null;
-
   const menu = (a: InstalledApp) => [
-    { label: "&Uninstall…", disabled: blocked(a) != null, title: blocked(a) ?? undefined, onClick: () => void uninstallApp(a) },
+    { label: "&Uninstall…", shortcut: "Del", disabled: !!cantUninstall(a), title: cantUninstall(a) ?? undefined, onClick: () => askUninstall(a) },
     { separator: true as const },
     { label: "Open install &folder", disabled: !a.installLocation, onClick: () => a.installLocation && reveal(a.installLocation) },
     {
@@ -118,8 +126,8 @@ export function AppsTab() {
   return (
     <>
       <TabToolbar>
-        <span title={blocked(sel) ?? "Opens the app's own uninstaller"} className="inline-flex">
-          <ToolButton glyph={G.delete} label="Uninstall" disabled={blocked(sel) != null} onClick={() => sel && void uninstallApp(sel)} />
+        <span title={sel ? (cantUninstall(sel) ?? "") : ""} className="inline-flex">
+          <ToolButton glyph={G.delete} label="Uninstall…" onClick={() => sel && askUninstall(sel)} disabled={!sel || !!cantUninstall(sel)} />
         </span>
         <ToolSep />
         <ToolButton glyph={G.reveal} label="Open install folder" onClick={() => sel?.installLocation && reveal(sel.installLocation)} disabled={!sel?.installLocation} />
@@ -156,12 +164,19 @@ export function AppsTab() {
             onSort={(key, desc) => setSort({ key: key as SortKey, desc })}
             onContextMenu={(a, e) => a && openContextMenu(e, menu(a))}
             onActivate={(a) => a.installLocation && reveal(a.installLocation)}
+            onKeyDown={(e, a) => {
+              if (e.key !== "Delete" || !a) return false;
+              askUninstall(a);
+              return true;
+            }}
             empty={query ? "No apps match your search." : "No apps found."}
           />
           <Splitter direction="vertical" onDrag={dragWidth} />
-          <DetailsFrame width={width}>{sel ? <AppDetails app={sel} /> : <div className="p-3" style={{ color: "var(--text-2)" }}>Select an app to see its details.</div>}</DetailsFrame>
+          <DetailsFrame width={width}>{sel ? <AppDetails app={sel} running={uninstalling.includes(sel.id)} /> : <div className="p-3" style={{ color: "var(--text-2)" }}>Select an app to see its details.</div>}</DetailsFrame>
         </div>
       )}
+      {confirm && <UninstallDialog app={confirm} onClose={() => setConfirm(null)} />}
+
       <TabStatus>
         <div>
           {rows.length} apps
@@ -173,9 +188,15 @@ export function AppsTab() {
   );
 }
 
-function AppDetails({ app: a }: { app: InstalledApp }) {
+function AppDetails({ app: a, running }: { app: InstalledApp; running: boolean }) {
   return (
     <div className="flex h-full flex-col overflow-y-auto p-3">
+      {running && (
+        <div className="mb-3 flex gap-[7px]" style={{ color: "var(--text-2)" }}>
+          <Glyph g={G.info} size={14} />
+          <span>Its uninstaller is running. Follow its steps; this list updates when the app is gone.</span>
+        </div>
+      )}
       <div className="flex items-center gap-3">
         <ShellIcon req={a.displayIcon ? { kind: "location", value: a.displayIcon, large: true } : null} size={32} fallback={G.apps} />
         <div className="min-w-0">
@@ -226,3 +247,58 @@ function AppDetails({ app: a }: { app: InstalledApp }) {
   );
 }
 
+/** Confirm an uninstall. The app's own uninstaller does the work once it starts. */
+function UninstallDialog({ app: a, onClose }: { app: InstalledApp; onClose: () => void }) {
+  const [ack, setAck] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const review = a.safety.level === "review";
+  const run = async () => {
+    setBusy(true);
+    await uninstallApp(a, ack);
+    onClose();
+  };
+  return (
+    <Dialog
+      title="Uninstall"
+      onClose={busy ? () => undefined : onClose}
+      width={480}
+      buttons={
+        <>
+          <button type="button" className="btn" onClick={() => void run()} disabled={busy || (review && !ack)}>
+            {busy ? "Starting…" : "Uninstall"}
+          </button>
+          <button type="button" className="btn default" onClick={onClose} disabled={busy}>
+            Cancel
+          </button>
+        </>
+      }
+    >
+      <div className="flex gap-[11px]">
+        <ShellIcon req={a.displayIcon ? { kind: "location", value: a.displayIcon, large: true } : null} size={32} fallback={G.apps} />
+        <div className="min-w-0">
+          <div>
+            Uninstall <b>{a.name}</b>?
+          </div>
+          <div style={{ color: "var(--text-2)" }}>
+            WinBS starts the app's own {a.windowsInstaller ? "Windows Installer uninstall" : "uninstaller"}. Follow its steps to finish, or cancel there.
+            {a.scope === "allUsers" && " Windows may ask for administrator permission."}
+          </div>
+        </div>
+      </div>
+      <div className="mt-[11px]">
+        <PropRow label="Publisher">{a.publisher ?? "Unknown"}</PropRow>
+        <PropRow label="Version">{a.version ?? "Not reported"}</PropRow>
+        <PropRow label="Size">{appSize(a) != null ? formatBytes(appSize(a)) : "Not reported"}</PropRow>
+      </div>
+      <div className="mt-[11px]">
+        <SafetyNote level={a.safety.level} reason={a.safety.reason} />
+      </div>
+      {review && (
+        <label className="mt-[11px] flex items-center gap-[7px]">
+          <input type="checkbox" checked={ack} onChange={(e) => setAck(e.target.checked)} disabled={busy} />
+          I've checked this app and want to uninstall it
+        </label>
+      )}
+    </Dialog>
+  );
+}

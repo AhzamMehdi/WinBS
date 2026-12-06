@@ -1,0 +1,290 @@
+//! Uninstall: starts an app's own uninstaller, as Settings > Apps does. WinBS never deletes
+//! an app's files or registry entries itself.
+//!
+//! - The UI sends an app id only; the app is read again from the registry here.
+//! - Protected apps (system components, apps Windows marks non-removable, Edge and WebView2)
+//!   are never uninstalled; Review first apps only after the user confirms. WinBS doesn't
+//!   uninstall itself while it runs.
+//! - Windows Installer (MSI) apps run `msiexec /x {product code}` from System32; others run
+//!   their registered UninstallString. A bare program name in it (`MsiExec.exe`, `winget`)
+//!   is looked up only in System32 and the app alias folder (`WindowsApps`), never on the
+//!   rest of the search path. The quiet uninstall command is never used: the uninstaller
+//!   shows its own steps and can be cancelled there.
+//! - Windows asks for administrator permission when the uninstaller needs it.
+//! - A watcher notices when the app's registry entry goes away, records the outcome in the
+//!   removal log and tells the UI. Many uninstallers hand over to a copy of themselves and
+//!   exit at once, so the uninstaller's process exiting proves nothing on its own.
+
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use serde::Serialize;
+
+use crate::apps::{self, InstalledApp};
+use crate::error::{AppError, AppResult};
+use crate::safety::{self, SafetyLevel};
+use crate::startup::split_command;
+
+/// Event sent to the UI while an uninstall is watched.
+pub const EVENT: &str = "app-uninstall";
+/// How long the watcher waits for the app to disappear.
+pub const WATCH_LIMIT: Duration = Duration::from_secs(60 * 60);
+const WATCH_INTERVAL: Duration = Duration::from_secs(2);
+
+/// The program and arguments that uninstall an app.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Plan {
+    pub program: PathBuf,
+    pub arguments: String,
+}
+
+impl Plan {
+    pub fn command_line(&self) -> String {
+        let p = self.program.to_string_lossy();
+        if self.arguments.is_empty() { format!("\"{p}\"") } else { format!("\"{p}\" {}", self.arguments) }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UninstallStarted {
+    pub name: String,
+    pub command: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Phase {
+    /// The process WinBS started has exited; the app may or may not be gone.
+    Exited,
+    /// The app's registry entry is gone.
+    Removed,
+    /// The watch ended and the app is still installed.
+    StillInstalled,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UninstallEvent {
+    pub id: String,
+    pub name: String,
+    pub phase: Phase,
+}
+
+/// A Windows Installer product code such as `{8A69D345-D564-463C-AFF1-A69D9E530F96}`.
+pub fn is_product_code(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() == 38
+        && b[0] == b'{'
+        && b[37] == b'}'
+        && b[1..37].iter().enumerate().all(|(i, c)| if matches!(i, 8 | 13 | 18 | 23) { *c == b'-' } else { c.is_ascii_hexdigit() })
+}
+
+fn is_winbs(app: &InstalledApp) -> bool {
+    if app.name.eq_ignore_ascii_case("WinBS") {
+        return true;
+    }
+    let own_dir = std::env::current_exe().ok().and_then(|e| e.parent().map(|p| safety::norm(&p.to_string_lossy())));
+    matches!((own_dir, &app.install_location), (Some(own), Some(loc)) if own == safety::norm(loc))
+}
+
+/// Where bare program names in uninstall commands are looked up, in order: System32, then
+/// the folder of app execution aliases such as winget.exe.
+pub fn program_dirs() -> Vec<PathBuf> {
+    let mut dirs = vec![PathBuf::from(std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into())).join("System32")];
+    if let Ok(local) = std::env::var("LOCALAPPDATA") {
+        dirs.push(PathBuf::from(local).join(r"Microsoft\WindowsApps"));
+    }
+    dirs
+}
+
+/// Whether a program file is there. App execution aliases are reparse points that can't be
+/// opened like files, so they are checked without following them.
+pub fn program_exists(p: &Path) -> bool {
+    std::fs::symlink_metadata(p).is_ok_and(|m| !m.is_dir())
+}
+
+/// Work out how to uninstall `app`, or why WinBS won't. `exists` checks a file on disk;
+/// `dirs` is where msiexec.exe and other bare program names are looked up (the first is
+/// System32).
+pub fn plan(app: &InstalledApp, acknowledge_review: bool, exists: &dyn Fn(&Path) -> bool, dirs: &[PathBuf]) -> AppResult<Plan> {
+    let system32 = dirs.first().map(PathBuf::as_path).unwrap_or(Path::new(r"C:\Windows\System32"));
+    match app.safety.level {
+        SafetyLevel::Protected => return Err(AppError::InvalidInput(format!("WinBS doesn't uninstall this app. {}", app.safety.reason))),
+        SafetyLevel::Review if !acknowledge_review => {
+            return Err(AppError::InvalidInput("Confirm that you've checked this app before uninstalling it.".into()));
+        }
+        _ => {}
+    }
+    if is_winbs(app) {
+        return Err(AppError::InvalidInput("WinBS can't uninstall itself while it's running. Close WinBS, then uninstall it from Settings > Apps.".into()));
+    }
+    let key = apps::key_name(&app.id);
+    if app.windows_installer && is_product_code(key) {
+        return Ok(Plan { program: system32.join("msiexec.exe"), arguments: format!("/x {key}") });
+    }
+    let command = app
+        .uninstall_command
+        .as_deref()
+        .ok_or_else(|| AppError::InvalidInput("No uninstaller is registered for this app, so it can't be uninstalled cleanly.".into()))?;
+    let (mut program, mut arguments) =
+        split_command(command, exists).ok_or_else(|| AppError::InvalidInput("The app's uninstall command couldn't be read.".into()))?;
+    // A bare name such as MsiExec.exe or winget: only the known program folders.
+    if program.parent().is_none_or(|p| p.as_os_str().is_empty()) {
+        let name = program.to_string_lossy().into_owned();
+        let candidates: Vec<PathBuf> = dirs.iter().flat_map(|d| [d.join(&name), d.join(format!("{name}.exe"))]).collect();
+        program = candidates.iter().find(|c| exists(c)).cloned().unwrap_or_else(|| system32.join(&name));
+    }
+    if !exists(&program) {
+        return Err(AppError::InvalidInput(format!(
+            "The uninstaller registered for this app wasn't found ({}). The app may already be partly removed.",
+            program.display()
+        )));
+    }
+    // `MsiExec /I{code}` opens the change/repair wizard; ask for removal, as Settings does.
+    let is_msiexec = program.file_name().is_some_and(|n| n.eq_ignore_ascii_case("msiexec.exe"));
+    if is_msiexec && arguments.get(..2).is_some_and(|a| a.eq_ignore_ascii_case("/i")) {
+        arguments = format!("/x{}", &arguments[2..]);
+    }
+    Ok(Plan { program, arguments })
+}
+
+/// Start the uninstaller. Returns its process handle (0 if Windows didn't give one).
+/// Call on a thread with COM initialised (see `removal::with_sta`).
+#[cfg(windows)]
+pub fn launch(plan: &Plan, owner: isize) -> AppResult<isize> {
+    use windows_sys::Win32::UI::Shell::{SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW};
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+    use crate::winreg::wide;
+    let file = wide(&plan.program.to_string_lossy());
+    let params = wide(&plan.arguments);
+    let dir = plan.program.parent().map(|d| wide(&d.to_string_lossy()));
+    // SAFETY: SHELLEXECUTEINFOW is plain data; every pointer is null or points into a
+    // buffer above that outlives the call.
+    let mut sei: SHELLEXECUTEINFOW = unsafe { std::mem::zeroed() };
+    sei.cbSize = std::mem::size_of::<SHELLEXECUTEINFOW>() as u32;
+    sei.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC;
+    sei.hwnd = owner as _;
+    sei.lpFile = file.as_ptr();
+    sei.lpParameters = params.as_ptr();
+    sei.lpDirectory = dir.as_ref().map_or(std::ptr::null(), |d| d.as_ptr());
+    sei.nShow = SW_SHOWNORMAL;
+    // SAFETY: `sei` is initialised above.
+    if unsafe { ShellExecuteExW(&mut sei) } == 0 {
+        let err = std::io::Error::last_os_error();
+        if err.raw_os_error() == Some(1223) {
+            return Err(AppError::InvalidInput("The uninstaller didn't start because the request for administrator permission was declined.".into()));
+        }
+        return Err(AppError::InvalidInput(format!("Windows couldn't start the uninstaller: {err}")));
+    }
+    Ok(sei.hProcess as isize)
+}
+
+#[cfg(not(windows))]
+pub fn launch(_: &Plan, _: isize) -> AppResult<isize> {
+    Err(AppError::InvalidInput("Uninstalling is only available on Windows.".into()))
+}
+
+/// Has the process exited? Closes the handle once it has.
+#[cfg(windows)]
+fn process_exited(handle: &mut isize) -> bool {
+    use windows_sys::Win32::Foundation::{CloseHandle, WAIT_TIMEOUT};
+    use windows_sys::Win32::System::Threading::WaitForSingleObject;
+    if *handle == 0 {
+        return false;
+    }
+    // SAFETY: the handle came from ShellExecuteExW and is closed exactly once, here.
+    unsafe {
+        if WaitForSingleObject(*handle as _, 0) == WAIT_TIMEOUT {
+            return false;
+        }
+        CloseHandle(*handle as _);
+    }
+    *handle = 0;
+    true
+}
+
+#[cfg(not(windows))]
+fn process_exited(handle: &mut isize) -> bool {
+    std::mem::replace(handle, 0) != 0
+}
+
+/// Close a process handle from `launch` that won't be watched.
+pub fn close_process(handle: isize) {
+    #[cfg(windows)]
+    if handle != 0 {
+        // SAFETY: a handle from ShellExecuteExW that nothing else uses.
+        unsafe { windows_sys::Win32::Foundation::CloseHandle(handle as _) };
+    }
+    #[cfg(not(windows))]
+    let _ = handle;
+}
+
+/// Poll until the app is gone or `limit` passes. `on_exit` is called once when the
+/// uninstaller's process ends. Returns whether the app was removed.
+pub fn watch_loop(
+    mut installed: impl FnMut() -> bool,
+    mut exited: impl FnMut() -> bool,
+    mut on_exit: impl FnMut(),
+    interval: Duration,
+    limit: Duration,
+) -> bool {
+    let started = Instant::now();
+    let mut exit_seen = false;
+    loop {
+        if !installed() {
+            return true;
+        }
+        if !exit_seen && exited() {
+            exit_seen = true;
+            on_exit();
+        }
+        if started.elapsed() >= limit {
+            return false;
+        }
+        std::thread::sleep(interval);
+    }
+}
+
+/// Watch an uninstall in the background; see the module notes. `notify` sends each event
+/// to the UI and `log` records the outcome.
+pub fn watch(
+    app: InstalledApp,
+    mut process: isize,
+    notify: impl Fn(UninstallEvent) + Send + 'static,
+    log: impl FnOnce(&InstalledApp, bool) + Send + 'static,
+    done: impl FnOnce() + Send + 'static,
+) {
+    let spawned = std::thread::Builder::new().name("winbs-uninstall-watch".into()).spawn(move || {
+        let event = |phase| UninstallEvent { id: app.id.clone(), name: app.name.clone(), phase };
+        let removed = watch_loop(|| apps::still_installed(&app.id), || process_exited(&mut process), || notify(event(Phase::Exited)), WATCH_INTERVAL, WATCH_LIMIT);
+        tracing::info!(app = %app.name, removed, "uninstall watch finished");
+        log(&app, removed);
+        notify(event(if removed { Phase::Removed } else { Phase::StillInstalled }));
+        process_exited(&mut process);
+        done();
+    });
+    if let Err(e) = spawned {
+        tracing::warn!(error = %e, "could not watch the uninstall");
+    }
+}
+
+/// Record an uninstall in the removal log (File > Removal history).
+pub fn log(conn: &rusqlite::Connection, app: &InstalledApp, removed: bool) -> AppResult<()> {
+    let path = app.install_location.clone().unwrap_or_else(|| app.name.clone());
+    let (outcome, bytes, message) = if removed {
+        ("removed", app.measured_size.or(app.estimated_size).unwrap_or(0), format!("Uninstalled {} with its own uninstaller.", app.name))
+    } else {
+        ("skipped", 0, format!("{} is still installed: its uninstaller was cancelled, didn't finish, or needs a restart.", app.name))
+    };
+    conn.execute(
+        "INSERT INTO removal_log (at_ms, scan_id, path, kind, bytes, mode, outcome, message)
+         VALUES (?1, NULL, ?2, ?3, ?4, 'uninstall', ?5, ?6)",
+        rusqlite::params![crate::db::now_ms(), path, crate::model::EntryKind::Directory.to_db(), bytes as i64, outcome, message],
+    )?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;

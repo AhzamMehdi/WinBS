@@ -651,7 +651,7 @@ function RemovalLogDialog() {
                 </div>
                 <div style={{ color: "var(--text-2)" }}>
                   {formatDate(l.atMs)} · {OUTCOME_LABEL[l.outcome]}
-                  {l.outcome !== "skipped" && (l.mode === "recycle" ? " to the Recycle Bin" : " permanently")}
+                  {l.outcome !== "skipped" && (l.mode === "uninstall" ? " by its uninstaller" : l.mode === "recycle" ? " to the Recycle Bin" : " permanently")}
                   {l.message ? ` · ${l.message}` : ""}
                 </div>
               </div>

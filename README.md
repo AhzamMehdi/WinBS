@@ -10,9 +10,8 @@ Built with Rust + Tauri 2 + React + TypeScript + d3-hierarchy.
 
 **WinBS changes nothing unless you ask.** It reads file information, the registry and the
 shell. It changes things in four ways, each only when you ask: deleting files and folders
-you pick from a scan (safe removal), cleaning junk (Junk Cleaner), turning a startup
-app on or off (Startup), and starting an installed app's own uninstaller (Installed Apps >
-Uninstall; the app is looked up again by id, and Protected apps are refused).
+you pick from a scan (safe removal), cleaning junk (Junk Cleaner), turning a startup app on
+or off (Startup), and starting an app's own uninstaller (Installed Apps).
 
 ## VORP account
 
@@ -52,7 +51,7 @@ A traditional Windows desktop layout, following Microsoft's Win32 guidelines (Se
 | Drives | Capacity, free space, apps and junk at a glance | Win32 volume APIs |
 | Disk Analyzer | Tree list over a treemap, address bar, details pane, search | Scan database |
 | Junk Cleaner | Temp files, Windows/browser/app caches, thumbnails, logs, Recycle Bin; Clean deletes them | Walk of known locations, `SHQueryRecycleBin`, `SHEmptyRecycleBin` |
-| Installed Apps | Name, publisher, install date, size, version, safety | Uninstall registry keys (+ measured folder size from scans) |
+| Installed Apps | Name, publisher, install date, size, version, safety; Uninstall | Uninstall registry keys (+ measured folder size from scans) |
 | Startup | Startup apps with the enabled state Task Manager uses; Enable/Disable | Run keys, Startup folders, `StartupApproved` |
 | Large Files | Largest files by size and type | Scan database |
 | Duplicates | Same-size candidates, verified byte for byte on request | Scan database + read-only file comparison |
@@ -117,6 +116,32 @@ utilities, apps whose program is missing) need a confirmation. Apps that start f
 users are registered under HKLM, so changing them needs File > Restart as administrator.
 RunOnce entries have no enabled state and can't be changed. `winreg::set_binary` is the
 only registry write in WinBS.
+
+## Uninstalling apps
+
+Uninstall on the Installed Apps tab (or Del) starts the app's own uninstaller, as Settings >
+Apps does; WinBS never deletes an app's files or registry entries itself
+(`src-tauri/src/uninstall.rs`).
+
+- The UI sends the app's id; the app is read again from the registry before anything runs.
+- **Protected** apps (system components, apps Windows marks non-removable, Edge and
+  WebView2) are never uninstalled. **Review first** apps (shared runtimes, drivers,
+  security software) need a confirmation. WinBS doesn't uninstall itself while it runs.
+- Windows Installer apps run `msiexec /x {product code}`. Others run their registered
+  uninstall command; a bare program name in it (`MsiExec.exe`, `winget`) is looked up only
+  in System32 and the app alias folder, never elsewhere on the search path. The quiet
+  uninstall command is never used, so the uninstaller shows its steps and can be cancelled.
+- Windows asks for administrator permission when the uninstaller needs it.
+- WinBS then checks every 2 seconds, for up to an hour, whether the app's registry entry is
+  gone (many uninstallers hand over to a copy of themselves and exit at once, so the first
+  process ending proves nothing). The outcome goes into File > Removal history.
+
+Opt-in check that plans (never runs) an uninstall for every app on the PC:
+
+```sh
+cd src-tauri
+cargo test real_apps_plan -- --ignored --nocapture
+```
 
 ## Treemap colours
 
@@ -222,13 +247,13 @@ src-tauri/src/
   clean.rs       junk cleaning: re-derived locations, recent/in-use/link skips, Recycle Bin
   apps.rs        installed apps from the Uninstall registry keys
   startup.rs     startup entries, .lnk parsing, version resources, enable/disable
+  uninstall.rs   starts an app's own uninstaller and watches for the app to disappear
   safety.rs      rule-based safety guidance
   vorp.rs        VORP account sign-in, DPAPI-sealed session, usage summary
   removal.rs     safe removal: re-checks, Recycle Bin or permanent, in-place scan update, log
   launch.rs      command line: --scan from File Explorer, --after for the admin restart
   shell.rs       shell icons/type names (COM worker thread), Explorer, Properties, elevation
   winreg.rs      minimal registry wrapper; its one write is set_binary (StartupApproved)
-  actions.rs     start an installed app's own uninstaller
   update.rs      signed-in-only update check and install
   cmd_*.rs, commands.rs   typed Tauri commands (no shell access for the UI)
 src/

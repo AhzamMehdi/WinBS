@@ -1,5 +1,6 @@
 //! Installed desktop applications, read from the Uninstall registry keys that
-//! Windows' own "Installed apps" list uses. Uninstalling lives in actions.rs.
+//! Windows' own "Installed apps" list uses. Read-only; `uninstall` starts an app's own
+//! uninstaller.
 
 use serde::Serialize;
 
@@ -144,10 +145,37 @@ pub fn parse_install_date(s: &str) -> Option<i64> {
 }
 
 #[cfg(windows)]
+const UNINSTALL: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall";
+
+/// The registry key name in an app id (`HKLM|64|{key}`).
+pub fn key_name(id: &str) -> &str {
+    id.splitn(3, '|').nth(2).unwrap_or("")
+}
+
+/// Whether the app with this id is still listed: its Uninstall key exists and has a name.
+#[cfg(windows)]
+pub fn still_installed(id: &str) -> bool {
+    use crate::winreg::{Hive, Key, View};
+    let mut parts = id.splitn(3, '|');
+    let (Some(h), Some(v), Some(key)) = (parts.next(), parts.next(), parts.next()) else { return false };
+    let hive = if h == "HKLM" { Hive::LocalMachine } else { Hive::CurrentUser };
+    let view = if v == "32" { View::Wow64_32 } else { View::Native };
+    Key::open(hive, &format!(r"{UNINSTALL}\{key}"), view).is_some_and(|k| k.string("DisplayName").is_some())
+}
+
+#[cfg(not(windows))]
+pub fn still_installed(_: &str) -> bool {
+    false
+}
+
+pub fn find(id: &str) -> Option<InstalledApp> {
+    list().into_iter().find(|a| a.id == id)
+}
+
+#[cfg(windows)]
 pub fn list() -> Vec<InstalledApp> {
     use crate::winreg::{Hive, Key, View};
 
-    const UNINSTALL: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall";
     let sources = [
         (Hive::LocalMachine, View::Native, "allUsers", "x64"),
         (Hive::LocalMachine, View::Wow64_32, "allUsers", "x86"),
@@ -256,5 +284,8 @@ mod tests {
         let apps = list();
         assert!(!apps.is_empty());
         assert!(apps.iter().all(|a| !a.name.is_empty()));
+        assert!(still_installed(&apps[0].id));
+        assert!(!still_installed("HKCU|64|WinBS-no-such-app-key"));
+        assert_eq!(key_name("HKLM|32|{ABC}|x"), "{ABC}|x");
     }
 }

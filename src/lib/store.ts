@@ -5,7 +5,7 @@ import { useSyncExternalStore } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { api, errorMessage } from "./api";
 import { setDecimalUnits } from "./format";
-import type { DriveInfo, InstalledApp, JunkReport, RemovalMode, ScanEvent, ScanProgress, ScanSummary, StartupItem, SystemInfo, VorpUser } from "./types";
+import type { DriveInfo, InstalledApp, JunkReport, RemovalMode, ScanEvent, ScanProgress, ScanSummary, StartupItem, SystemInfo, UninstallEvent, VorpUser } from "./types";
 import type { MenuItem } from "../win/Menu";
 
 export type TabId = "drives" | "analyzer" | "junk" | "apps" | "startup" | "large" | "duplicates" | "empty" | "insights";
@@ -118,6 +118,8 @@ export interface AppState {
   update: { version: string; notes: string; installing: boolean } | null;
   /** Entries the Delete dialog is asking about. */
   removal: { entryIds: number[]; mode: RemovalMode } | null;
+  /** Apps whose uninstaller WinBS started and is still watching. */
+  uninstalling: string[];
 }
 
 const media = window.matchMedia("(prefers-color-scheme: dark)");
@@ -149,6 +151,7 @@ let state: AppState = {
   selection: null,
   update: null,
   removal: null,
+  uninstalling: [],
 };
 
 const listeners = new Set<() => void>();
@@ -291,13 +294,34 @@ async function loadInto<K extends "apps" | "startup" | "junk">(key: K, fn: () =>
 export const loadApps = () => loadInto("apps", api.installedApps);
 export const loadStartup = () => loadInto("startup", api.startupItems);
 
-export async function uninstallApp(app: InstalledApp) {
+/** Start an app's own uninstaller. Returns false (and shows why) if it didn't start. */
+export async function uninstallApp(app: InstalledApp, acknowledgeReview = false) {
   try {
-    await api.uninstallApp(app.id);
-    notify("info", `${app.name}'s uninstaller is open. Follow its steps, then refresh the list.`);
+    const started = await api.uninstallApp(app.id, acknowledgeReview);
+    if (!state.uninstalling.includes(app.id)) setState({ uninstalling: [...state.uninstalling, app.id] });
+    notify("info", `${started.name}'s uninstaller is running. Follow its steps; WinBS updates the list when it's done.`);
+    return true;
   } catch (e) {
     notify("error", errorMessage(e));
+    return false;
   }
+}
+
+let uninstallListening = false;
+
+/** Events from the watcher in src-tauri/src/uninstall.rs. */
+function listenForUninstalls() {
+  if (uninstallListening) return;
+  uninstallListening = true;
+  listen<UninstallEvent>("app-uninstall", (e) => {
+    const { id, name, phase } = e.payload;
+    void loadApps();
+    if (phase === "exited") return;
+    setState({ uninstalling: state.uninstalling.filter((x) => x !== id) });
+    if (phase === "removed") notify("info", `${name} was uninstalled.`);
+  }).catch(() => {
+    uninstallListening = false;
+  });
 }
 
 /** Turn a startup app on or off. Returns false (and shows why) if Windows or WinBS refused. */
@@ -386,6 +410,7 @@ export async function initApp() {
   }
   await Promise.all([refreshDrives(), refreshScans()]);
   listenForExplorerScans();
+  listenForUninstalls();
   api
     .takeLaunchScan()
     .then((path) => path && scanFromExplorer(path))

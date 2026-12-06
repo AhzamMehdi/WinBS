@@ -1,7 +1,7 @@
 //! Tauri command layer. Commands are thin: validate input, delegate to `db` / `scan` /
 //! `platform`, and move blocking work off the async runtime. No command executes shell
-//! commands. The only commands that change anything (files, or a startup app's enabled
-//! state) are in `cmd_removal`.
+//! commands. The only commands that change anything (files, a startup app's enabled
+//! state, or starting an app's uninstaller) are in `cmd_removal`.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -35,6 +35,8 @@ pub struct AppState {
     /// Set while `cmd_removal::remove_entries` or `clean_junk` runs; scans wait for it.
     pub removal_busy: Arc<AtomicBool>,
     pub clean_cancel: Arc<AtomicBool>,
+    /// Ids of apps whose uninstall is being watched (`uninstall::watch`).
+    pub uninstall_watch: Arc<Mutex<std::collections::HashSet<String>>>,
 }
 
 impl AppState {
@@ -50,6 +52,7 @@ impl AppState {
             verify_cancel: Arc::new(AtomicBool::new(false)),
             removal_busy: Arc::new(AtomicBool::new(false)),
             clean_cancel: Arc::new(AtomicBool::new(false)),
+            uninstall_watch: Arc::new(Mutex::new(std::collections::HashSet::new())),
         }
     }
 

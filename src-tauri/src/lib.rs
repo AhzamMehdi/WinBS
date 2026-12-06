@@ -1,4 +1,3 @@
-mod actions;
 mod apps;
 mod categories;
 mod clean;
@@ -19,6 +18,7 @@ mod scan;
 mod shell;
 mod startup;
 mod tools;
+mod uninstall;
 mod update;
 mod vorp;
 #[cfg(windows)]
@@ -119,7 +119,6 @@ pub fn run() {
             cmd_system::take_launch_scan,
             cmd_tools::list_installed_apps,
             cmd_tools::list_startup_items,
-            cmd_tools::uninstall_app,
             cmd_tools::get_junk_report,
             cmd_tools::measure_junk,
             cmd_tools::find_large_files,
@@ -136,6 +135,7 @@ pub fn run() {
             cmd_removal::clean_junk,
             cmd_removal::cancel_junk_clean,
             cmd_removal::set_startup_enabled,
+            cmd_removal::uninstall_app,
         ])
         .run(tauri::generate_context!())
         .expect("error while running WinBS");

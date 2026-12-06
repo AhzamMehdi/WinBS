@@ -3,13 +3,14 @@
 //!   from entry ids);
 //! - junk cleaning of the categories the Junk Cleaner measures (`clean` derives the
 //!   locations itself from category ids);
-//! - turning a startup app on or off (`startup::set_enabled`, one `StartupApproved` value).
+//! - turning a startup app on or off (`startup::set_enabled`, one `StartupApproved` value);
+//! - starting an app's own uninstaller (`uninstall`, from an app id).
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use tauri::ipc::Channel;
-use tauri::{State, WebviewWindow};
+use tauri::{AppHandle, Emitter, State, WebviewWindow};
 
 use crate::clean::{self, CleanProgress, CleanReport};
 use crate::commands::{AppState, blocking};
@@ -18,6 +19,8 @@ use crate::error::{AppError, AppResult};
 use crate::removal::{self, LogEntry, RemovalMode, RemovalPlan, RemovalReport};
 use crate::safety;
 use crate::startup::{self, StartupItem};
+use crate::uninstall::{self, UninstallStarted};
+use crate::apps;
 
 fn ensure_idle(state: &AppState) -> AppResult<()> {
     if state.scan_running() {
@@ -162,6 +165,67 @@ pub fn cancel_junk_clean(state: State<'_, AppState>) {
 #[tauri::command]
 pub async fn set_startup_enabled(id: String, enabled: bool, acknowledge_review: bool) -> AppResult<StartupItem> {
     blocking(move || startup::set_enabled(&id, enabled, acknowledge_review)).await
+}
+
+/// Start an app's own uninstaller and watch for the app to disappear. Returns once the
+/// uninstaller has started; progress arrives as `uninstall::EVENT` events.
+#[tauri::command]
+pub async fn uninstall_app(
+    app_handle: AppHandle,
+    state: State<'_, AppState>,
+    window: WebviewWindow,
+    id: String,
+    acknowledge_review: bool,
+) -> AppResult<UninstallStarted> {
+    #[cfg(windows)]
+    let owner = window.hwnd().map(|h| h.0 as isize).unwrap_or(0);
+    #[cfg(not(windows))]
+    let owner = {
+        let _ = &window;
+        0
+    };
+    let watching = state.uninstall_watch.clone();
+    let db_path = state.db_path.clone();
+    blocking(move || {
+        let app = apps::find(&id).ok_or_else(|| AppError::InvalidInput("This app is no longer installed. Refresh the list.".into()))?;
+        let plan = uninstall::plan(&app, acknowledge_review, &uninstall::program_exists, &uninstall::program_dirs())?;
+        let command = plan.command_line();
+        tracing::info!(app = %app.name, %command, "starting uninstaller");
+        let launch_plan = plan.clone();
+        #[cfg(windows)]
+        let process = removal::with_sta(move || uninstall::launch(&launch_plan, owner))??;
+        #[cfg(not(windows))]
+        let process = uninstall::launch(&launch_plan, owner)?;
+
+        let name = app.name.clone();
+        // One watcher per app: starting the uninstaller again keeps the existing one.
+        let first = watching.lock().map(|mut w| w.insert(id.clone())).unwrap_or(false);
+        if first {
+            let done_set = watching.clone();
+            let done_id = id.clone();
+            uninstall::watch(
+                app,
+                process,
+                move |event| {
+                    let _ = app_handle.emit(uninstall::EVENT, event);
+                },
+                move |app, removed| {
+                    if let Err(e) = db::open(&db_path).and_then(|conn| uninstall::log(&conn, app, removed)) {
+                        tracing::warn!(error = %e, "could not write the removal log");
+                    }
+                },
+                move || {
+                    if let Ok(mut w) = done_set.lock() {
+                        w.remove(&done_id);
+                    }
+                },
+            );
+        } else {
+            uninstall::close_process(process);
+        }
+        Ok(UninstallStarted { name, command })
+    })
+    .await
 }
 
 struct BusyGuard(Arc<AtomicBool>);

@@ -1,8 +1,8 @@
 // Typed wrappers around the Rust commands. All filesystem, registry and shell access
 // happens in Rust. The UI asks for data and read-only shell actions; the only changes go
 // through removeEntries, cleanJunk, setStartupEnabled and uninstallApp, which re-check
-// everything in Rust from ids (entry ids, junk category ids, startup app ids, app ids),
-// never from paths.
+// everything in Rust from ids (entry ids, junk category ids, startup and app ids), never
+// from paths or commands.
 
 import { Channel, invoke } from "@tauri-apps/api/core";
 import type {
@@ -34,6 +34,7 @@ import type {
   SystemDetails,
   SystemInfo,
   TreeNode,
+  UninstallStarted,
   Verification,
   VorpUser,
   SignInOutcome,
@@ -98,7 +99,6 @@ export const api = {
   // Tools
   installedApps: () => invoke<InstalledApp[]>("list_installed_apps"),
   startupItems: () => invoke<StartupItem[]>("list_startup_items"),
-  uninstallApp: (id: string) => invoke<void>("uninstall_app", { id }),
   junkReport: () => invoke<JunkReport | null>("get_junk_report"),
   measureJunk: () => invoke<JunkReport>("measure_junk"),
   largeFiles: (scanId: number, minSize: number, category: Category | null, limit: number, includeProtected: boolean) =>
@@ -132,4 +132,6 @@ export const api = {
   cancelJunkClean: () => invoke<void>("cancel_junk_clean"),
   setStartupEnabled: (id: string, enabled: boolean, acknowledgeReview: boolean) =>
     invoke<StartupItem>("set_startup_enabled", { id, enabled, acknowledgeReview }),
+  /** Starts the app's own uninstaller; progress arrives as "app-uninstall" events. */
+  uninstallApp: (id: string, acknowledgeReview: boolean) => invoke<UninstallStarted>("uninstall_app", { id, acknowledgeReview }),
 };

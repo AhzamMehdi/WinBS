@@ -253,6 +253,21 @@ export interface JunkReport {
   elapsedMs: number;
 }
 
+// Uninstall (src-tauri/src/uninstall.rs).
+
+export interface UninstallStarted {
+  name: string;
+  /** The command WinBS started. */
+  command: string;
+}
+
+export interface UninstallEvent {
+  id: string;
+  name: string;
+  /** exited: the uninstaller's process ended; removed: the app is gone; stillInstalled: the watch ended without removal. */
+  phase: "exited" | "removed" | "stillInstalled";
+}
+
 // Junk cleaning (src-tauri/src/clean.rs).
 
 export interface CleanedLocation {
@@ -384,7 +399,8 @@ export interface RemovalLogEntry {
   path: string;
   kind: EntryKind;
   bytes: number;
-  mode: RemovalMode;
+  /** "uninstall": an app removed by its own uninstaller. */
+  mode: RemovalMode | "uninstall";
   outcome: Outcome;
   message: string | null;
 }

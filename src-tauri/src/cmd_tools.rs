@@ -1,6 +1,6 @@
-//! Commands for the tools: installed apps (and starting an app's uninstaller), startup
-//! items, junk measurement, and analyses over saved scans. Cleaning junk and turning
-//! startup apps on or off are in `cmd_removal`.
+//! Commands for the read-only tools: installed apps, startup items, junk
+//! measurement, and analyses over saved scans. Cleaning junk, turning startup apps
+//! on or off and uninstalling apps are in `cmd_removal`.
 
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
@@ -68,12 +68,6 @@ pub async fn measure_junk(state: State<'_, AppState>) -> AppResult<JunkReport> {
         *j = Some(report.clone());
     }
     Ok(report)
-}
-
-/// Start an installed app's own uninstaller.
-#[tauri::command]
-pub async fn uninstall_app(id: String) -> AppResult<()> {
-    blocking(move || crate::actions::uninstall(&id)).await
 }
 
 #[tauri::command]
